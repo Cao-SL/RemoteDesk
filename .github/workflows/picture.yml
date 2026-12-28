@@ -3,7 +3,7 @@ name: picture
 on:
   workflow_dispatch:
   push:
-    paths: [test/net/picture.ts, src/client/core/**, .github/workflows/picture.yml]
+    paths: [test/net/picture.ts, src/client/core/**, test/capture/**, .github/workflows/picture.yml]
 permissions:
   contents: read
 concurrency:
@@ -12,21 +12,34 @@ concurrency:
 env:
   SUIDESK_NET_TEST: "1"
 jobs:
+  # Screen capture alone, no network: is the capture itself what limits the frame rate?
+  capture:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npx install-electron
+      - shell: bash
+        run: |
+          for sw in "" "webrtc-max-cpu-consumption-percentage=100" "disable-features=AllowWgcScreenCapturer,AllowWgcDesktopCapturer" "disable-features=AllowWgcScreenCapturer,AllowWgcDesktopCapturer webrtc-max-cpu-consumption-percentage=100"; do SW="$sw" timeout 40 node_modules/electron/dist/electron.exe test/capture/main.cjs 2>&1 | grep -E 'CAPTURE|^ERR|^timeout' || true; done
   far:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: now, lab: '[{"name":"now"},{"name":"now loss1","loss":1},{"name":"now 3M","rate":3}]' }
-          - { id: vp9-detail, lab: '[{"name":"vp9 detail","hint":"detail"},{"name":"vp9 detail loss1","hint":"detail","loss":1},{"name":"vp9 detail 3M","hint":"detail","rate":3}]' }
-          - { id: av1-detail, lab: '[{"name":"av1 detail","codec":"video/av1","hint":"detail"},{"name":"av1 detail loss1","codec":"video/av1","hint":"detail","loss":1},{"name":"av1 detail 3M","codec":"video/av1","hint":"detail","rate":3}]' }
-          - { id: h264, lab: '[{"name":"h264 motion","codec":"video/h264"},{"name":"h264 motion loss1","codec":"video/h264","loss":1},{"name":"h264 detail","codec":"video/h264","hint":"detail"}]' }
-          - { id: start, lab: '[{"name":"vp9 detail start12M","hint":"detail","start":12000},{"name":"vp9 detail start12M max20","hint":"detail","start":12000,"max":20},{"name":"vp9 detail L1T3 loss1","hint":"detail","mode":"L1T3","loss":1}]' }
-          - { id: text, lab: '[{"name":"av1 text","codec":"video/av1","hint":"text"},{"name":"vp9 text loss1","hint":"text","loss":1},{"name":"av1 motion","codec":"video/av1"}]' }
+          - { id: base, screen: 1280x800, host: '', viewer: '', lab: '[{"name":"now"},{"name":"now loss1","loss":1},{"name":"h264","codec":"video/h264","hint":"detail"}]' }
+          - { id: h264, screen: 1280x800, host: '', viewer: '', lab: '[{"name":"h264 loss1","codec":"video/h264","hint":"detail","loss":1},{"name":"h264 3M","codec":"video/h264","hint":"detail","rate":3},{"name":"h264 L1T2 loss1","codec":"video/h264","hint":"detail","mode":"L1T2","loss":1}]' }
+          - { id: fast, screen: 1280x800, host: '', viewer: '', lab: '[{"name":"h264 max25","codec":"video/h264","hint":"detail","max":25,"start":10000},{"name":"h264 max25 loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"h264 max25 3M","codec":"video/h264","hint":"detail","max":25,"start":10000,"rate":3}]' }
+          - { id: pace, screen: 1280x800, host: 'WebRTC-ProbingScreenshareBwe/2.5,1000,80,40,-60,3/', viewer: '', lab: '[{"name":"h264 max25 pace2.5","codec":"video/h264","hint":"detail","max":25,"start":10000},{"name":"h264 max25 pace2.5 loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"h264 max25 pace2.5 3M","codec":"video/h264","hint":"detail","max":25,"start":10000,"rate":3}]' }
+          - { id: rtt, screen: 1280x800, host: 'WebRTC-ProbingScreenshareBwe/2.5,1000,80,40,-60,3/', viewer: 'WebRTC-RttMult/Enabled-0.0,30.0/', lab: '[{"name":"h264 max25 rttmult loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"now rttmult loss1","loss":1},{"name":"h264 max25 rttmult loss3","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":3}]' }
+          - { id: hd, screen: 1920x1080, host: '', viewer: '', lab: '[{"name":"1080 now"},{"name":"1080 h264","codec":"video/h264","hint":"detail"},{"name":"1080 h264 max25","codec":"video/h264","hint":"detail","max":25,"start":10000}]' }
+          - { id: hdpace, screen: 1920x1080, host: 'WebRTC-ProbingScreenshareBwe/2.5,1000,80,40,-60,3/', viewer: 'WebRTC-RttMult/Enabled-0.0,30.0/', lab: '[{"name":"1080 h264 max25 pace2.5","codec":"video/h264","hint":"detail","max":25,"start":10000},{"name":"1080 h264 pace2.5 loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"1080 h264 pace2.5 3M","codec":"video/h264","hint":"detail","max":25,"start":10000,"rate":3}]' }
     name: far (${{ matrix.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    env: { PICTURE_LAB: "${{ matrix.lab }}" }
+    env: { PICTURE_LAB: "${{ matrix.lab }}", HOST_TRIALS: "${{ matrix.host }}", VIEWER_TRIALS: "${{ matrix.viewer }}", SCREEN: "${{ matrix.screen }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
