@@ -1,0 +1,89 @@
+/** One end of the two-router test; started by nat.sh inside its own network. The ends talk through files only. */
+import './guard.ts';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { _electron, chromium } from 'playwright-core';
+
+const { NAT_MODE: mode, NAT_DIR: dir, NAT_URL: url, NAT_SHOTS: shots } = process.env as Record<string, string>;
+interface HostStatus { id: string; password: string; sessions: number; cursor: { x: number; y: number }; screen: { width: number; height: number } }
+const statusFile = join(dir, 'host.json');
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until<T>(what: string, fn: () => Promise<T | false | null | undefined> | T | false | null | undefined, ms = 40_000): Promise<T> {
+  let last: unknown;
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) {
+    try { const v = await fn(); if (v) return v; } catch (e) { last = e; }
+  }
+  throw new Error(`timeout: ${what}${last ? ` (${last})` : ''}`);
+}
+
+async function host(): Promise<void> {
+  const app = await _electron.launch({ args: ['.'], env: { ...process.env, SUIDESK_PROFILE: mkdtempSync(join(tmpdir(), 'suidesk-nat-')) } as Record<string, string> });
+  app.process().stderr?.on('data', (d) => process.stdout.write(`[host] ${d}`));
+  const home = await until('home window', () => app.windows().find((w) => w.url().includes('index.html')));
+  // Accept the self-signed certificate the way a user would, through the real prompt.
+  await app.evaluate(({ dialog }) => { dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof dialog.showMessageBox; });
+  const err = await home.evaluate(async (u) => { await window.desk!.app!.update({ rotateAfterSession: false }); return window.desk!.app!.setServer(u, ''); }, url);
+  if (err) throw new Error(err);
+  while (!existsSync(join(dir, 'done'))) {
+    const s = await home.evaluate(() => window.desk!.app!.state());
+    const at = await app.evaluate(({ screen }) => ({ cursor: screen.getCursorScreenPoint(), screen: screen.getPrimaryDisplay().size }));
+    if (s.link === 'online' && s.id) {
+      const out: HostStatus = { id: s.id, password: s.tempPassword, sessions: s.sessions.length, ...at };
+      writeFileSync(statusFile + '.tmp', JSON.stringify(out)); renameSync(statusFile + '.tmp', statusFile);
+    }
+    await sleep(150);
+  }
+  await app.close().catch(() => {});
+}
+
+async function viewer(): Promise<void> {
+  const status = () => JSON.parse(readFileSync(statusFile, 'utf8')) as HostStatus;
+  const h = await until('host online', status, 60_000);
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })).newPage();
+  page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log('[viewer]', m.text()); });
+  const pass = (s: string) => console.log(`PASS ${mode}: ${s}`);
+  /** Moving the mouse here must move the real pointer over there: proves picture geometry, input channel and injection. */
+  const pointer = async (fx: number, fy: number) => {
+    const b = (await page.locator('video').boundingBox())!, want = { x: fx * h.screen.width, y: fy * h.screen.height };
+    let n = 0;
+    await until(`remote pointer at ${want.x},${want.y}`, async () => {
+      await page.mouse.move(b.x + fx * b.width + (n++ % 2), b.y + fy * b.height);
+      const c = status().cursor;
+      return Math.abs(c.x - want.x) < 10 && Math.abs(c.y - want.y) < 10;
+    }, 15_000);
+  };
+  try {
+    await page.goto(url);
+    await page.evaluate(() => localStorage.setItem('suidesk.stats', 'true'));
+    await page.goto('about:blank'); await page.goto(`${url}/#c=${h.id}.${h.password}`);
+    await until('picture', () => page.evaluate(() => (document.querySelector('video')?.videoWidth ?? 0) > 0));
+    const want = mode === 'cone' ? 'P2P 直连' : '服务器中转';
+    const route = async () => { const t = (await page.innerText('.stats')).replace(/\s+/g, ' '); return t.includes(want) && (mode !== 'noudp' || t.includes('TCP')) ? t : null; };
+    pass(`route: ${await until(`route ${want}`, route)}`);
+    if (mode !== 'cone') { await sleep(5000); if (!(await route())) throw new Error('route did not stay on the relay'); }
+    await pointer(0.25, 0.75); await pointer(0.75, 0.4);
+    pass('remote pointer follows');
+
+    const router = (...a: string[]) => execFileSync('sudo', ['ip', 'netns', 'exec', 'sd-rb', 'iptables', ...a]);
+    router('-I', 'FORWARD', '-j', 'DROP');
+    try { await until('outage noticed', () => page.locator('.cover.thin').count()); } finally { router('-D', 'FORWARD', '-j', 'DROP'); }
+    const t0 = Date.now();
+    await until('recovered', async () => (await page.locator('.cover').count()) === 0, 90_000);
+    await pointer(0.3, 0.6);
+    pass(`recovered ${((Date.now() - t0) / 1000).toFixed(1)} s after the network came back; route: ${await until(`route ${want} after recovery`, route)}`);
+
+    await page.getByLabel('断开连接').click();
+    await until('session gone on the host', () => status().sessions === 0);
+    pass('disconnect');
+  } catch (e) {
+    await page.screenshot({ path: join(shots, `${mode}.png`) }).catch(() => {});
+    console.log('[viewer page]', (await page.innerText('body').catch(() => '')).slice(0, 500));
+    console.log('[host status]', { ...status(), password: '***' });
+    throw e;
+  } finally { await browser.close(); }
+}
+
+(process.argv[2] === 'host' ? host() : viewer()).then(() => process.exit(0), (e) => { console.error('FAIL', process.argv[2], e); process.exit(1); });

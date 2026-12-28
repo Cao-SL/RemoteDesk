@@ -1,0 +1,79 @@
+// Boots the real desktop app with an empty profile and NO server configured, then checks everything that is local. No network.
+const { app, BrowserWindow, session } = require('electron');
+const path = require('path'), os = require('os'), fs = require('fs');
+const root = path.join(__dirname, '../..'), shots = path.join(root, 'dist/test/shots'), profile = fs.mkdtempSync(path.join(os.tmpdir(), 'suidesk-app-'));
+fs.mkdirSync(shots, { recursive: true });
+process.env.SUIDESK_PROFILE = profile; delete process.env.SUIDESK_SERVER;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0; const net = [];
+const check = (name, ok, extra = '') => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${extra}`); };
+app.on('web-contents-created', (_e, wc) => wc.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') console.log('  [page]', e.message, e.sourceId?.split('/').pop(), e.lineNumber); }));
+require(path.join(root, 'dist/desktop/main.cjs'));
+
+app.whenReady().then(async () => {
+  await sleep(200);
+  session.defaultSession.webRequest.onBeforeRequest((d, cb) => { if (!/^(app|file|devtools|data|blob):/.test(d.url)) { net.push(d.url); cb({ cancel: true }); } else cb({}); });
+  await sleep(3500);
+  const find = (p) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes(p));
+  const home = find('index.html'), host = find('host.html');
+  check('home and host windows exist', !!home && !!host);
+  const J = (w, c) => w.webContents.executeJavaScript(c, true);
+  const shot = async (w, n) => { await sleep(350); fs.writeFileSync(path.join(shots, n + '.png'), (await w.webContents.capturePage()).toPNG()); };
+
+  const st = await J(home, 'desk.app.state()');
+  check('state', st.link === 'no-server' && /^[a-z2-9]{8}$/.test(st.tempPassword) && !st.id, `${st.link}`);
+  check('each window only gets its own bridge', await J(home, '!desk.host && !desk.viewer && typeof require === "undefined"') && await J(host, '!!desk.host && !desk.app'));
+  check('external navigation blocked', await J(home, 'new Promise(r=>{location.href="https://example.invalid/";setTimeout(()=>r(location.origin==="app://suidesk"),500)})'));
+  check('protocol handler blocks traversal', await J(home, 'fetch("app://suidesk/..%2f..%2fpackage.json").then(r=>!r.ok,()=>true)'));
+  check('home window cannot capture the screen', await J(home, 'navigator.mediaDevices.getDisplayMedia({video:true}).then(()=>false,()=>true)'));
+
+  // capture through the same path the host engine uses
+  const cap = await J(host, `(async()=>{ const ds=await desk.host.displays(); await desk.host.selectDisplay(ds[0].id);
+    const s=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:60}},audio:true}); const t=s.getVideoTracks()[0], c=t.clone(), g=t.getSettings();
+    const v=document.createElement('video'); v.muted=true; v.srcObject=new MediaStream([c]); await v.play(); await new Promise(r=>setTimeout(r,500));
+    const k=document.createElement('canvas'); k.width=64;k.height=36; const x=k.getContext('2d'); x.drawImage(v,0,0,64,36); const d=x.getImageData(0,0,64,36).data; const set=new Set(); for(let i=0;i<d.length;i+=4) set.add(d[i]+','+d[i+1]+','+d[i+2]);
+    const r={w:g.width,h:g.height,ds,audio:s.getAudioTracks().length,colors:set.size}; s.getTracks().forEach(t=>t.stop()); c.stop(); return r; })()`);
+  check('screen capture at native size with system audio', cap.w === cap.ds[0].width && cap.h === cap.ds[0].height && cap.colors > 3 && cap.audio === 1, JSON.stringify(cap));
+
+  // file bridge
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suidesk-files-'));
+  const f = await J(host, `(async()=>{ const F=desk.host.fs, dir=${JSON.stringify(dir)}, out={};
+    const put=async(n,s)=>{const o=await F.openWrite(dir,n,s.length); await F.write(o.h,new TextEncoder().encode(s)); await F.close(o.h,true); return o.path;};
+    out.a=await put('报告.txt','hello'); out.b=await put('报告.txt','again'); out.evil=await put('..\\\\..\\\\x/../con.txt','z'); out.ads=await put('a.txt:evil','z');
+    const o=await F.openWrite(dir,'half.bin',10); await F.write(o.h,new Uint8Array(3)); await F.close(o.h,false);
+    const r=await F.openRead(out.a); let t=''; for(;;){const b=await F.read(r.h); if(!b.length)break; t+=new TextDecoder().decode(b);} await F.close(r.h,false); out.read=t;
+    out.unc=await F.list('\\\\\\\\server\\\\share').then(()=>'listed',e=>'refused'); out.rel=await F.openRead('package.json').then(()=>'opened',()=>'refused');
+    out.roots=(await F.list('')).entries.length; out.list=(await F.list(dir)).entries.map(e=>e.n); return out; })()`);
+  const inside = (p) => path.dirname(p) === dir;
+  check('files: no overwrite, read back', f.read === 'hello' && f.b.endsWith('报告 (1).txt') && fs.readFileSync(f.b, 'utf8') === 'again');
+  check('files: hostile names stay inside', inside(f.evil) && inside(f.ads) && !path.basename(f.ads).includes(':'), `${path.basename(f.evil)} | ${path.basename(f.ads)}`);
+  check('files: aborted upload leaves nothing', !f.list.some((n) => /half|part/.test(n)), f.list.join(' | '));
+  check('files: UNC and relative paths refused', f.unc === 'refused' && f.rel === 'refused' && f.roots > 2);
+  if (process.platform === 'win32') check('files: marked as downloaded', fs.readFileSync(f.a + ':Zone.Identifier', 'utf8').includes('ZoneId=3'));
+
+  // settings
+  await J(home, 'desk.app.update({confirm:true,deviceName:"会议室\\u202e电脑",bogus:1,perms:{files:false,evil:true}})');
+  const s2 = (await J(home, 'desk.app.state()')).settings;
+  check('settings are filtered', s2.confirm === true && s2.deviceName === '会议室电脑' && s2.perms.files === false && !('evil' in s2.perms) && !('bogus' in s2));
+  check('permanent password needs an ID first', /设备码/.test(await J(home, 'desk.app.setPermanent("goodpass123")')));
+  check('weak passwords refused', !!(await J(home, 'desk.app.setPermanent("12345678")')) && !!(await J(home, 'desk.app.setPermanent("abc")')));
+  check('plain http servers refused', /https/.test(await J(home, 'desk.app.setServer("http://remote.example.com","")')));
+
+  // the banner the person at the machine sees
+  await J(host, `desk.host.sessions([{sid:'x',name:'小林的 iPhone',os:'iPhone',ip:'203.0.113.9',since:Date.now(),kind:'temp'}])`); await sleep(1200);
+  const bar = find('bar.html');
+  check('banner shows while controlled', !!bar && bar.isVisible() && !bar.isFocused(), JSON.stringify(bar?.getBounds()));
+  if (bar) await shot(bar, 'bar');
+  await shot(home, 'home-session');
+  await J(host, 'desk.host.sessions([])'); await sleep(300);
+  check('banner goes away', !find('bar.html'));
+
+  // pages
+  await shot(home, 'home');
+  for (const [i, n] of [[1, 'security'], [2, 'logs'], [3, 'settings']]) { await J(home, `document.querySelectorAll('nav button')[${i}].click()`); await shot(home, n); }
+  const over = await J(home, 'document.documentElement.scrollWidth > innerWidth'); check('no horizontal overflow', !over);
+  check('no network requests', net.length === 0, net.join());
+  const cfg = fs.readFileSync(path.join(profile, 'config.json'), 'utf8');
+  check('temp password never hits the disk', !cfg.includes(st.tempPassword));
+  console.log(failed ? `${failed} FAILED` : 'ALL PASSED'); app.exit(failed ? 1 : 0);
+}).catch((e) => { console.error('ABORT', e); app.exit(2); });

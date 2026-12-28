@@ -1,0 +1,26 @@
+# Uses the host network: a relay needs its real address and a wide UDP port range.
+services:
+  suidesk:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes: [data:/data]
+    environment:
+      TLS: "off"          # Caddy terminates HTTPS in front
+      BIND: 127.0.0.1
+      PORT: 8080
+      TRUST_PROXY: "1"
+      PUBLIC_HOST: ${DOMAIN:?在 .env 中设置 DOMAIN}
+      EXTERNAL_IP: ${EXTERNAL_IP:?在 .env 中设置 EXTERNAL_IP}
+      ACCESS_KEY: ${ACCESS_KEY:-}
+      RELAY_MAX_MBPS: ${RELAY_MAX_MBPS:-50}
+  caddy:
+    image: caddy:2-alpine
+    network_mode: host
+    restart: unless-stopped
+    environment: { DOMAIN: "${DOMAIN}" }
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+volumes: { data: {}, caddy: {} }

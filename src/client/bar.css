@@ -1,0 +1,5 @@
+body { margin: 0; overflow: hidden; background: transparent; font: 13px/1.4 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; user-select: none; }
+#bar { position: absolute; right: 4px; bottom: 4px; display: flex; align-items: center; gap: 9px; padding: 6px 6px 6px 13px; white-space: nowrap; color: #eef4f2; background: #14211e; border: 1px solid #35544c; border-radius: 9px; -webkit-app-region: drag; }
+#bar i { width: 8px; height: 8px; border-radius: 50%; background: #ffb13d; }
+#kick { -webkit-app-region: no-drag; border: 0; border-radius: 6px; padding: 5px 11px; font: inherit; color: #fff; background: #b8372c; cursor: pointer; }
+#kick:hover { background: #d2453a; }

@@ -1,0 +1,22 @@
+appId: com.suidesk.app
+productName: SuiDesk
+directories: { output: release, buildResources: assets }
+files: [dist/desktop/**, dist/desk-web/**, package.json, "!**/*.map"]
+asarUnpack: ["**/node_modules/koffi/**", "**/node_modules/@koromix/**"]
+icon: assets/icon-512.png
+npmRebuild: false
+publish: null
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+win:
+  target: [{ target: nsis, arch: [x64] }, { target: portable, arch: [x64] }]
+nsis: { oneClick: false, allowToChangeInstallationDirectory: true, perMachine: false, shortcutName: 随控, artifactName: "SuiDesk-Setup-${version}.${ext}" }
+portable: { artifactName: "SuiDesk-Portable-${version}.${ext}" }
+mac:
+  target: [dmg]
+  category: public.app-category.utilities
+  extendInfo: { NSScreenCaptureUsageDescription: 用于让你授权的设备查看这台电脑的屏幕 }
+linux: { target: [AppImage, deb], category: Network, maintainer: suidesk@localhost }

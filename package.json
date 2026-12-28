@@ -1,0 +1,46 @@
+{
+  "name": "suidesk",
+  "productName": "SuiDesk",
+  "version": "1.0.0",
+  "description": "随控 SuiDesk - 端到端加密、P2P 优先的远程桌面",
+  "author": "SuiDesk",
+  "private": true,
+  "type": "module",
+  "main": "dist/desktop/main.cjs",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\"",
+    "test:e2e": "node scripts/build.mjs && node test/net/e2e.ts",
+    "server": "node dist/server/server.mjs",
+    "server:dev": "node scripts/build.mjs && node dist/server/server.mjs --dev",
+    "desktop": "node scripts/build.mjs && electron .",
+    "dist:win": "node scripts/build.mjs && electron-builder --win",
+    "dist:mac": "node scripts/build.mjs && electron-builder --mac",
+    "dist:linux": "node scripts/build.mjs && electron-builder --linux",
+    "test:net": "node --test \"test/net/*.test.ts\"",
+    "test:local": "node scripts/build.mjs && electron test/local/input.cjs && electron test/local/app.cjs && electron test/local/viewer.cjs"
+  },
+  "devDependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@types/node": "^22.20.8",
+    "@types/ws": "^8.18.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
+    "preact": "^11.3.0",
+    "qrcode-generator": "^2.0.4",
+    "selfsigned": "^5.5.0",
+    "typescript": "^7.1.2",
+    "ws": "^8.23.4"
+  },
+  "dependencies": {
+    "koffi": "^3.5.1"
+  }
+}

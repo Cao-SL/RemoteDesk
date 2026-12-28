@@ -1,0 +1,109 @@
+import type { DisplayInfo, InputMsg, Permissions, Shortcut } from './protocol.ts';
+
+/** Bridge between the Electron main process and its sandboxed windows. Absent in plain browsers. */
+
+export interface Settings {
+  server: string;
+  accessKey: string;
+  deviceName: string;
+  allowRemote: boolean;
+  tempPassword: boolean;
+  rotateAfterSession: boolean;
+  confirm: boolean;
+  localPriority: boolean;
+  forceRelay: boolean;
+  autoStart: boolean;
+  perms: Permissions;
+}
+
+export interface TrustedDevice { pub: string; name: string; os: string; added: number }
+
+export type HostLink = 'off' | 'no-server' | 'connecting' | 'online' | 'need-key' | 'error' | 'replaced';
+
+export interface HostSessionInfo { sid: string; name: string; os: string; ip: string; since: number; kind: string }
+
+export interface LogEntry { at: number; event: 'connect' | 'disconnect' | 'denied' | 'failed'; name?: string; ip?: string; detail?: string }
+
+export interface AppState {
+  version: string; platform: string; elevated: boolean;
+  settings: Settings;
+  link: HostLink; id: string; tempPassword: string;
+  hasPermanent: boolean; permanentStale: boolean;
+  sessions: HostSessionInfo[]; trusted: TrustedDevice[];
+}
+
+export interface HostSecrets { temp: string | null; perm: string | null }
+
+export interface ViewerLaunch { id: string; password?: string; server: string; accessKey: string; name: string; forceRelay: boolean }
+
+export interface FsEntry { n: string; d: boolean; s: number; m: number }
+export interface FsListing { path: string; parent: string | null; entries: FsEntry[] }
+
+export interface HostEvents {
+  config: HostConfig;
+  clipboard: string;
+  kick: string;
+  'local-active': boolean;
+  cursor: { display: string; x: number; y: number };
+  displays: DisplayInfo[];
+  blocked: 'elevated' | 'secure-desktop' | null;
+  untrusted: string;
+}
+export interface HostConfig { settings: Settings; secrets: HostSecrets; trusted: string[] }
+
+export interface DeskHost {
+  ready(): Promise<HostConfig>;
+  on<K extends keyof HostEvents>(k: K, fn: (v: HostEvents[K]) => void): void;
+  status(link: HostLink, id: string): void;
+  sessions(list: HostSessionInfo[]): void;
+  passwordFailed(count: number): void;
+  sessionEnded(kind: string): void;
+  log(e: Omit<LogEntry, 'at'>): void;
+  askConnect(name: string, os: string, ip: string): Promise<boolean>;
+  askTrust(name: string, os: string): Promise<boolean>;
+  trust(d: Omit<TrustedDevice, 'added'>): void;
+  displays(): Promise<DisplayInfo[]>;
+  selectDisplay(id: string): Promise<void>;
+  input(sid: string, display: string, m: InputMsg): void;
+  shortcut(k: Shortcut): void;
+  releaseInput(sid: string): void;
+  setClipboard(text: string): void;
+  elevated: boolean;
+  fs: {
+    list(path: string): Promise<FsListing>;
+    openRead(path: string): Promise<{ h: number; name: string; size: number }>;
+    read(h: number): Promise<Uint8Array<ArrayBuffer>>;
+    openWrite(dir: string, name: string, size: number): Promise<{ h: number; path: string }>;
+    write(h: number, d: Uint8Array): Promise<void>;
+    close(h: number, commit: boolean): Promise<void>;
+  };
+}
+
+export interface DeskApp {
+  state(): Promise<AppState>;
+  onState(fn: (s: AppState) => void): void;
+  update(s: Partial<Settings>): Promise<void>;
+  /** Resolves to an error text, or null when saved. */
+  setServer(url: string, key: string): Promise<string | null>;
+  setPermanent(password: string | null): Promise<string | null>;
+  rotate(): void;
+  kick(sid: string): void;
+  untrust(pub: string): void;
+  logs(): Promise<LogEntry[]>;
+  openViewer(id: string, password?: string): void;
+  relaunchElevated(): void;
+}
+
+export interface DeskViewer {
+  launch(): Promise<ViewerLaunch>;
+  setTitle(t: string): void;
+  readClipboard(): Promise<string>;
+  writeClipboard(t: string): void;
+  onClipboard(fn: (t: string) => void): void;
+}
+
+export interface DeskBar { onSessions(fn: (l: HostSessionInfo[]) => void): void; kickAll(): void; resize(w: number, h: number): void }
+
+export interface Desk { role: 'app' | 'host' | 'viewer' | 'bar'; platform: string; app?: DeskApp; host?: DeskHost; viewer?: DeskViewer; bar?: DeskBar }
+
+declare global { interface Window { desk?: Desk } }

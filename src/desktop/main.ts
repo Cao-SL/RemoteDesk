@@ -1,0 +1,407 @@
+import {
+  app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, net, powerSaveBlocker, protocol, screen, session, systemPreferences, Tray,
+} from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import { spawn } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { join, normalize, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import tls from 'node:tls';
+import { generatePassword, stretchPassword } from '../shared/auth.ts';
+import { b64 } from '../shared/bytes.ts';
+import type { AppState, Desk, HostConfig, HostLink, HostSessionInfo, Settings, ViewerLaunch } from '../shared/desk.ts';
+import { APP_NAME, formatId, ID_RE, MAX_CLIP, normalizeId, safeLabel } from '../shared/protocol.ts';
+import type { InputMsg, Shortcut } from '../shared/protocol.ts';
+import * as files from './files.ts';
+import { InputController, listDisplays } from './input/controller.ts';
+import type { Injector } from './input/types.ts';
+import { Store } from './store.ts';
+
+if (process.env.SUIDESK_PROFILE) app.setPath('userData', process.env.SUIDESK_PROFILE);
+app.setAppUserModelId('com.suidesk.app');
+app.enableSandbox();
+// Peers exchange candidates end-to-end encrypted after authentication, so real LAN addresses are safe to use and connect faster.
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
+const ORIGIN = 'app://suidesk';
+const webRoot = join(__dirname, '../desk-web');
+type Role = Desk['role'];
+const roles = new Map<number, Role>();
+const launches = new Map<number, ViewerLaunch>();
+
+let store: Store;
+let input: InputController;
+let main: BrowserWindow | null = null, host: BrowserWindow | null = null, bar: BrowserWindow | null = null, tray: Tray | null = null;
+let link: HostLink = 'connecting', sessions: HostSessionInfo[] = [];
+let tempPlain = '', tempHash: string | null = null;
+let nextDisplay = '', quitting = false, blocker = -1, lastClip = '';
+const rejectedCerts = new Map<string, string>();
+
+// ---------- windows ----------
+
+function createWindow(role: Role, page: string, o: Electron.BrowserWindowConstructorOptions): BrowserWindow {
+  const w = new BrowserWindow({
+    show: false, backgroundColor: '#0f1218', autoHideMenuBar: true, icon: join(__dirname, '../desk-web/icon-512.png'), ...o,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false,
+      backgroundThrottling: role === 'app', devTools: !app.isPackaged,
+      additionalArguments: [`--desk-role=${role}`, `--desk-platform=${process.platform}`, `--desk-elevated=${input.elevated ? 1 : 0}`],
+    },
+  });
+  const wcId = w.webContents.id;
+  roles.set(wcId, role);
+  w.on('closed', () => { roles.delete(wcId); launches.delete(wcId); });
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  void w.loadURL(`${ORIGIN}/${page}`);
+  return w;
+}
+
+function showMain(): void {
+  if (main) { if (main.isMinimized()) main.restore(); main.show(); main.focus(); return; }
+  main = createWindow('app', 'index.html', { width: 980, height: 680, minWidth: 420, minHeight: 560, title: APP_NAME });
+  main.once('ready-to-show', () => main?.show());
+  main.on('close', (e) => { if (!quitting && process.platform !== 'linux') { e.preventDefault(); main?.hide(); } });
+  main.on('closed', () => { main = null; });
+}
+
+function createHost(): void {
+  host = createWindow('host', 'host.html', { width: 300, height: 200, skipTaskbar: true });
+  host.webContents.on('render-process-gone', (_e, d) => {
+    console.error('host renderer gone', d.reason);
+    for (const s of sessions) input.release(s.sid);
+    setSessions([]);
+    host?.destroy();
+    if (!quitting) setTimeout(createHost, 1000);
+  });
+}
+
+function openViewer(id: string, password?: string): void {
+  const s = store.data.settings;
+  const { width, height } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
+  const w = createWindow('viewer', 'index.html', { width: Math.min(1440, Math.round(width * 0.85)), height: Math.min(900, Math.round(height * 0.85)), minWidth: 480, minHeight: 320, title: `${formatId(id)} - ${APP_NAME}` });
+  launches.set(w.webContents.id, { id, password, server: s.server, accessKey: s.accessKey, name: s.deviceName, forceRelay: s.forceRelay });
+  w.once('ready-to-show', () => w.show());
+}
+
+/** Always visible to the person at the machine, and never part of the picture that is sent out. */
+function updateBar(): void {
+  if (!sessions.length) { bar?.destroy(); bar = null; return; }
+  if (bar) { bar.webContents.send('bar:sessions', sessions); return; }
+  const a = screen.getPrimaryDisplay().workArea;
+  bar = createWindow('bar', 'bar.html', {
+    width: 300, height: 44, x: a.x + a.width - 316, y: a.y + a.height - 60, frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
+    resizable: false, minimizable: false, maximizable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true,
+  });
+  bar.setAlwaysOnTop(true, 'screen-saver');
+  bar.setContentProtection(true);
+  bar.webContents.once('did-finish-load', () => { bar?.webContents.send('bar:sessions', sessions); bar?.showInactive(); });
+}
+
+function buildTray(): void {
+  const img = nativeImage.createFromPath(join(__dirname, '../desk-web/tray.png'));
+  tray = new Tray(process.platform === 'darwin' ? img.resize({ width: 18, height: 18 }) : img);
+  tray.on('click', showMain);
+  refreshTray();
+}
+function refreshTray(): void {
+  if (!tray) return;
+  const id = store.data.id;
+  tray.setToolTip(sessions.length ? `${APP_NAME} - ${sessions.length} 个连接正在控制本机` : `${APP_NAME}${id && link === 'online' ? ` ${formatId(id)}` : ''}`);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开主界面', click: showMain },
+    { label: '允许远程访问', type: 'checkbox', checked: store.data.settings.allowRemote, click: (i) => update({ allowRemote: i.checked }) },
+    ...(sessions.length ? [{ label: '断开所有连接', click: () => host?.webContents.send('host:kick', '*') }] : []),
+    { type: 'separator' as const },
+    { label: '退出', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+// ---------- state ----------
+
+const permHash = () => (store.data.perm && store.data.perm.id === store.data.id ? store.data.perm.hash : null);
+
+const hostConfig = (): HostConfig => ({ settings: store.data.settings, secrets: { temp: tempHash, perm: permHash() }, trusted: store.data.trusted.map((t) => t.pub) });
+
+const appState = (): AppState => ({
+  version: app.getVersion(), platform: process.platform, elevated: input.elevated, settings: store.data.settings, link, id: link === 'online' ? store.data.id : '',
+  tempPassword: tempPlain, hasPermanent: !!permHash(), permanentStale: !!store.data.perm && !permHash(), sessions, trusted: store.data.trusted,
+});
+
+function push(): void { main?.webContents.send('app:state', appState()); refreshTray(); }
+function pushHost(): void { host?.webContents.send('host:config', hostConfig()); }
+
+async function rotateTemp(): Promise<void> {
+  const pw = generatePassword(), id = store.data.id;
+  tempPlain = pw; tempHash = null;
+  if (id) { const h = b64(await stretchPassword(pw, id)); if (tempPlain === pw && store.data.id === id) tempHash = h; }
+  pushHost(); push();
+}
+
+function update(s: Partial<Settings>): void {
+  const cur = store.data.settings, next = { ...cur };
+  // Copy known keys with the right type only: this comes from a renderer.
+  for (const k of ['allowRemote', 'tempPassword', 'rotateAfterSession', 'confirm', 'localPriority', 'forceRelay', 'autoStart'] as const) if (typeof s[k] === 'boolean') next[k] = s[k];
+  if (typeof s.deviceName === 'string') next.deviceName = safeLabel(s.deviceName);
+  if (s.perms) next.perms = { ...cur.perms, ...Object.fromEntries(Object.entries(s.perms).filter(([k, v]) => k in cur.perms && typeof v === 'boolean')) };
+  store.data.settings = next;
+  store.save();
+  input.localPriority = next.localPriority;
+  if (next.autoStart !== cur.autoStart && app.isPackaged) app.setLoginItemSettings({ openAtLogin: next.autoStart, args: ['--hidden'] });
+  pushHost(); push();
+}
+
+function setSessions(l: HostSessionInfo[]): void {
+  sessions = l;
+  input.watch(l.length > 0);
+  if (l.length && blocker < 0) blocker = powerSaveBlocker.start('prevent-display-sleep');
+  if (!l.length && blocker >= 0) { powerSaveBlocker.stop(blocker); blocker = -1; }
+  updateBar(); push();
+}
+
+// ---------- server address and certificates ----------
+
+const colonHex = (b64Fp: string) => Buffer.from(b64Fp.replace(/^sha256\//, ''), 'base64').toString('hex').toUpperCase().match(/../g)!.join(':');
+
+function probeCert(u: URL): Promise<{ trusted: boolean; fp: string }> {
+  return new Promise((res, rej) => {
+    const s = tls.connect({ host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port) || 443, servername: /^[\d.]+$|:/.test(u.hostname) ? undefined : u.hostname, rejectUnauthorized: false, timeout: 8000 }, () => {
+      const c = s.getPeerCertificate();
+      res({ trusted: s.authorized, fp: c.raw ? new X509Certificate(c.raw).fingerprint256 : '' });
+      s.destroy();
+    });
+    s.on('timeout', () => { s.destroy(); rej(new Error('连接超时')); });
+    s.on('error', rej);
+  });
+}
+
+async function setServer(raw: string, key: string): Promise<string | null> {
+  raw = String(raw).trim(); key = String(key ?? '').trim();
+  let server = '';
+  if (raw) {
+    let u: URL;
+    try { u = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`); } catch { return '地址格式不正确'; }
+    const local = ['localhost', '127.0.0.1'].includes(u.hostname);
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) return '出于安全考虑，只支持 https:// 地址';
+    server = u.origin;
+    if (u.protocol === 'https:') {
+      let c: { trusted: boolean; fp: string };
+      try { c = await probeCert(u); } catch (e) { return `无法连接服务器：${(e as Error).message}`; }
+      const pinned = store.data.pins[u.hostname];
+      if (c.trusted) delete store.data.pins[u.hostname];
+      else if (pinned !== c.fp) {
+        const r = await dialog.showMessageBox(main!, {
+          type: 'warning', title: pinned ? '服务器证书已变更' : '服务器使用自签名证书', buttons: ['取消', '信任此证书'], defaultId: 0, cancelId: 0, noLink: true,
+          message: pinned ? '服务器证书与之前信任的不一致，可能有人在冒充服务器。' : '无法自动验证服务器身份。',
+          detail: `请与服务器启动日志中的 SHA-256 指纹核对，一致才可信任：\n\n${c.fp}`,
+        });
+        if (r.response !== 1) return '未信任服务器证书';
+        store.data.pins[u.hostname] = c.fp;
+        if (rejectedCerts.get(u.hostname) === c.fp) {
+          // Chromium caches the earlier rejection for this certificate until restart.
+          store.data.settings = { ...store.data.settings, server, accessKey: key };
+          store.save();
+          quitting = true; app.relaunch(); app.quit();
+          return null;
+        }
+      }
+    }
+  }
+  if (server !== store.data.settings.server) store.data.id = '';
+  store.data.settings = { ...store.data.settings, server, accessKey: key };
+  store.save();
+  pushHost(); push();
+  return null;
+}
+
+// ---------- ipc ----------
+
+function guard<A extends unknown[], R>(role: Role, fn: (e: IpcMainInvokeEvent | IpcMainEvent, ...a: A) => R) {
+  return (e: IpcMainInvokeEvent | IpcMainEvent, ...a: unknown[]): R => {
+    if (roles.get(e.sender.id) !== role || e.senderFrame !== e.sender.mainFrame || !e.senderFrame?.url.startsWith(`${ORIGIN}/`)) throw new Error('forbidden');
+    return fn(e, ...(a as A));
+  };
+}
+const handle = <A extends unknown[]>(role: Role, ch: string, fn: (e: IpcMainInvokeEvent | IpcMainEvent, ...a: A) => unknown) => ipcMain.handle(ch, guard(role, fn));
+const listen = <A extends unknown[]>(role: Role, ch: string, fn: (e: IpcMainInvokeEvent | IpcMainEvent, ...a: A) => void) => {
+  const g = guard(role, fn);
+  ipcMain.on(ch, (e, ...a) => { try { g(e, ...a); } catch (err) { console.error(ch, err); } });
+};
+
+async function ask(title: string, message: string, detail: string, ok: string): Promise<boolean> {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 30_000);
+  try {
+    const r = await dialog.showMessageBox({ type: 'question', title, message, detail, buttons: ['拒绝', ok], defaultId: 0, cancelId: 0, noLink: true, signal: ac.signal });
+    return r.response === 1 && !ac.signal.aborted;
+  } finally { clearTimeout(t); }
+}
+
+function wireIpc(): void {
+  handle('host', 'host:ready', () => hostConfig());
+  listen('host', 'host:status', (_e, l: HostLink, id: string) => {
+    link = l;
+    if (l === 'online' && ID_RE.test(id) && id !== store.data.id) { store.data.id = id; store.save(); void rotateTemp(); }
+    else if (l === 'online' && !tempHash) void rotateTemp();
+    push();
+  });
+  listen('host', 'host:sessions', (_e, l: HostSessionInfo[]) => setSessions(l));
+  // Five misses burn the temporary password, so guessing never accumulates against the same one.
+  listen('host', 'host:password-failed', (_e, n: number) => { if (n % 5 === 0) void rotateTemp(); });
+  listen('host', 'host:session-ended', (_e, kind: string) => { if (kind === 'temp' && store.data.settings.rotateAfterSession) void rotateTemp(); });
+  listen('host', 'host:log', (_e, l) => store.log({ at: Date.now(), ...(l as object) } as any));
+  handle('host', 'host:ask-connect', (_e, n: string, os: string, ip: string) => ask('远程连接请求', `“${safeLabel(n)}” 请求控制这台电脑`, `系统：${safeLabel(os, 20)}\n来源地址：${ip}\n\n30 秒内未处理将自动拒绝。`, '允许'));
+  handle('host', 'host:ask-trust', (_e, n: string, os: string) => ask('信任设备请求', `允许 “${safeLabel(n)}” 以后免密控制这台电脑？`, `系统：${safeLabel(os, 20)}\n\n可以随时在“安全”页取消信任。`, '信任'));
+  listen('host', 'host:trust', (_e, d: { pub: string; name: string; os: string }) => {
+    store.data.trusted = [...store.data.trusted.filter((t) => t.pub !== d.pub), { pub: String(d.pub), name: safeLabel(d.name), os: safeLabel(d.os, 20), added: Date.now() }];
+    store.save(); pushHost(); push();
+  });
+  handle('host', 'host:displays', () => listDisplays());
+  handle('host', 'host:select-display', (_e, id: string) => { nextDisplay = String(id); });
+  listen('host', 'host:input', (_e, sid: string, d: string, m: InputMsg) => input.apply(sid, d, m));
+  listen('host', 'host:shortcut', (_e, k: Shortcut) => input.shortcut(k));
+  listen('host', 'host:release-input', (_e, sid: string) => input.release(sid));
+  listen('host', 'host:set-clipboard', (_e, t: string) => { if (typeof t === 'string' && t.length <= MAX_CLIP) { lastClip = t; void clipboard.writeText(t); } });
+  handle('host', 'fs:list', (_e, p: string) => files.list(String(p)));
+  handle('host', 'fs:open-read', (_e, p: string) => files.openRead(String(p)));
+  handle('host', 'fs:read', (_e, h: number) => files.read(h));
+  handle('host', 'fs:open-write', (_e, d: string, n: string, s: number) => files.openWrite(String(d), String(n), s));
+  handle('host', 'fs:write', (_e, h: number, d: Uint8Array) => files.write(h, d));
+  handle('host', 'fs:close', (_e, h: number, c: boolean) => files.close(h, c));
+
+  handle('app', 'app:state', () => appState());
+  handle('app', 'app:update', (_e, s: Partial<Settings>) => update(s));
+  handle('app', 'app:set-server', (_e, u: string, k: string) => setServer(u, k));
+  handle('app', 'app:set-permanent', async (_e, p: string | null) => {
+    if (p === null) store.data.perm = null;
+    else {
+      if (typeof p !== 'string' || p.replace(/\s/g, '').length < 8) return '永久密码至少 8 位';
+      if (/^\d+$/.test(p.replace(/\s/g, '')) || new Set(p).size < 4) return '密码过于简单，请混合使用字母和数字';
+      if (!store.data.id) return '请先连接服务器获取设备码';
+      store.data.perm = { id: store.data.id, hash: b64(await stretchPassword(p, store.data.id)) };
+      // Whoever was trusted under the old password has to earn it again.
+      store.data.trusted = [];
+    }
+    store.save(); pushHost(); push();
+    return null;
+  });
+  listen('app', 'app:rotate', () => void rotateTemp());
+  listen('app', 'app:kick', (_e, sid: string) => host?.webContents.send('host:kick', String(sid)));
+  listen('app', 'app:untrust', (_e, p: string) => { store.data.trusted = store.data.trusted.filter((t) => t.pub !== p); store.save(); pushHost(); push(); });
+  handle('app', 'app:logs', () => store.logs());
+  listen('app', 'app:open-viewer', (_e, id: string, p?: string) => { const n = normalizeId(String(id)); if (ID_RE.test(n)) openViewer(n, p ? String(p) : undefined); });
+  listen('app', 'app:elevate', () => {
+    if (process.platform !== 'win32' || !app.isPackaged) return;
+    app.releaseSingleInstanceLock();
+    const c = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', 'Start-Process -FilePath $env:SUIDESK_EXE -Verb RunAs'], { env: { ...process.env, SUIDESK_EXE: process.execPath }, windowsHide: true });
+    c.on('exit', (code) => { if (code === 0) { quitting = true; app.quit(); } else app.requestSingleInstanceLock(); });
+  });
+
+  handle('viewer', 'viewer:launch', (e) => launches.get(e.sender.id));
+  listen('viewer', 'viewer:title', (e, t: string) => BrowserWindow.fromWebContents(e.sender)?.setTitle(`${safeLabel(t, 60)} - ${APP_NAME}`));
+  handle('viewer', 'viewer:read-clipboard', async () => (await clipboard.readText()).slice(0, MAX_CLIP));
+  listen('viewer', 'viewer:write-clipboard', (_e, t: string) => { if (typeof t === 'string' && t.length <= MAX_CLIP) { lastClip = t; void clipboard.writeText(t); } });
+
+  listen('bar', 'bar:kick-all', () => host?.webContents.send('host:kick', '*'));
+  listen('bar', 'bar:resize', (_e, w: number, h: number) => {
+    if (!bar || !(w > 0 && w < 900 && h > 0 && h < 300)) return;
+    const b = bar.getBounds();
+    bar.setBounds({ x: b.x + b.width - Math.ceil(w), y: b.y + b.height - Math.ceil(h), width: Math.ceil(w), height: Math.ceil(h) });
+  });
+}
+
+// ---------- startup ----------
+
+async function createInjector(): Promise<Injector> {
+  try {
+    if (process.platform === 'win32') return (await import('./input/win.ts')).createWindowsInjector();
+    if (process.platform === 'darwin') { systemPreferences.isTrustedAccessibilityClient(true); return (await import('./input/mac.ts')).createMacInjector(); }
+    return (await import('./input/linux.ts')).createLinuxInjector();
+  } catch (e) {
+    console.error('input injection unavailable', e);
+    const no = () => {};
+    return { moveTo: no, moveBy: no, button: no, wheel: no, key: no, text: no, cursor: () => null, elevated: () => false };
+  }
+}
+
+function secureSession(): void {
+  const s = session.defaultSession;
+  protocol.handle('app', (req) => {
+    const u = new URL(req.url);
+    const file = normalize(join(webRoot, decodeURIComponent(u.pathname)));
+    if (u.host !== 'suidesk' || !file.startsWith(webRoot + sep)) return new Response('forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+  s.webRequest.onHeadersReceived((d, cb) => cb({
+    responseHeaders: d.url.startsWith(ORIGIN) ? {
+      ...d.responseHeaders,
+      'Content-Security-Policy': ["default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src blob:; connect-src 'self' wss: ws://localhost:* ws://127.0.0.1:*; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"],
+    } : d.responseHeaders,
+  }));
+  const allow = (wc: Electron.WebContents | null, p: string) => {
+    const role = wc ? roles.get(wc.id) : undefined;
+    if (role === 'host') return p === 'media' || p === 'display-capture';
+    if (role === 'viewer') return ['fullscreen', 'pointerLock', 'keyboardLock', 'clipboard-sanitized-write'].includes(p);
+    return role === 'app' && p === 'clipboard-sanitized-write';
+  };
+  s.setPermissionRequestHandler((wc, p, cb) => cb(allow(wc, p)));
+  s.setPermissionCheckHandler((wc, p) => allow(wc, p));
+  s.setDisplayMediaRequestHandler(async (req, cb) => {
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      const src = sources.find((v) => v.display_id === nextDisplay) ?? sources[0];
+      if (!src || !req.frame || req.frame !== host?.webContents.mainFrame) { cb({}); return; }
+      cb(req.audioRequested && process.platform === 'win32' ? { video: src, audio: 'loopback' } : { video: src });
+    } catch (e) { console.error('capture', e); cb({}); }
+  });
+  s.setCertificateVerifyProc((r, cb) => {
+    if (r.verificationResult === 'net::OK') { cb(-3); return; } // -3: keep Chromium's own verdict
+    const fp = colonHex(r.certificate.fingerprint);
+    if (store.data.pins[r.hostname] === fp) { cb(0); return; }
+    rejectedCerts.set(r.hostname, fp);
+    cb(-3);
+  });
+}
+
+function watchClipboard(): void {
+  setInterval(async () => {
+    const viewers = [...roles].filter(([, r]) => r === 'viewer').map(([id]) => id);
+    if (!sessions.length && !viewers.length) { lastClip = ''; return; }
+    const t = await clipboard.readText().catch(() => '');
+    if (!t || t === lastClip || t.length > MAX_CLIP) return;
+    // The first look after an idle period only sets the baseline: old clipboard contents are not shared.
+    const first = lastClip === '';
+    lastClip = t;
+    if (first) return;
+    if (sessions.length) host?.webContents.send('host:clipboard', t);
+    for (const w of BrowserWindow.getAllWindows()) if (viewers.includes(w.webContents.id)) w.webContents.send('viewer:clipboard', t);
+  }, 700);
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', showMain);
+  app.on('activate', showMain);
+  app.on('window-all-closed', () => { if (process.platform === 'linux' && !main) app.quit(); });
+  app.on('before-quit', () => { quitting = true; host?.webContents.send('host:kick', '*'); });
+  void app.whenReady().then(async () => {
+    store = new Store();
+    input = new InputController(await createInjector());
+    input.localPriority = store.data.settings.localPriority;
+    input.onLocalActive = (v) => host?.webContents.send('host:local-active', v);
+    input.onCursor = (c) => host?.webContents.send('host:cursor', c);
+    input.onBlocked = (b) => host?.webContents.send('host:blocked', b);
+    if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
+    secureSession();
+    wireIpc();
+    await rotateTemp();
+    const displays = () => host?.webContents.send('host:displays', listDisplays());
+    screen.on('display-added', displays); screen.on('display-removed', displays); screen.on('display-metrics-changed', displays);
+    createHost();
+    buildTray();
+    watchClipboard();
+    if (!process.argv.includes('--hidden')) showMain();
+  });
+}
+
