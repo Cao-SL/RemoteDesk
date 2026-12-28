@@ -16,8 +16,17 @@ const explain = (e: any): never => {
   throw new Error(t[e?.code] ?? e?.message ?? '操作失败');
 };
 
+/** Linux without xdg-user-dirs reports the home folder for every one of these. */
+async function downloads(): Promise<string> {
+  const p = app.getPath('downloads'), home = app.getPath('home');
+  if (resolve(p) !== resolve(home)) return p;
+  const usual = join(home, 'Downloads');
+  return (await exists(usual)) ? usual : p;
+}
+
 async function roots(): Promise<FsListing> {
-  const dirs = (['desktop', 'downloads', 'documents', 'pictures', 'videos', 'home'] as const).map((n) => app.getPath(n));
+  const [desktop, ...rest] = (['desktop', 'documents', 'pictures', 'videos', 'home'] as const).map((n) => app.getPath(n));
+  const dirs = new Set([desktop, await downloads(), ...rest]);
   const entries: FsEntry[] = [];
   for (const d of dirs) if (await exists(d)) entries.push({ n: d, d: true, s: 0, m: 0 });
   if (process.platform === 'win32') {
@@ -60,7 +69,7 @@ export async function read(h: number): Promise<Uint8Array> {
 }
 
 export async function openWrite(dir: string, name: string, size: number): Promise<{ h: number; path: string }> {
-  const target = dir || app.getPath('downloads');
+  const target = dir || (await downloads());
   if (!isAbsolute(target) || /^[\\/]{2}/.test(target)) throw new Error('路径无效');
   if (!Number.isSafeInteger(size) || size < 0) throw new Error('文件大小无效');
   try {

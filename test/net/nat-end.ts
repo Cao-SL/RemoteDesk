@@ -21,7 +21,7 @@ async function until<T>(what: string, fn: () => Promise<T | false | null | undef
 
 async function host(): Promise<void> {
   const app = await _electron.launch({ args: ['.'], env: { ...process.env, SUIDESK_PROFILE: mkdtempSync(join(tmpdir(), 'suidesk-nat-')) } as Record<string, string> });
-  app.process().stderr?.on('data', (d) => process.stdout.write(`[host] ${d}`));
+  app.process().stderr?.on('data', (d) => { for (const l of String(d).split('\n')) if (l.trim() && !l.includes('dbus')) console.log('[host]', l); });
   const home = await until('home window', () => app.windows().find((w) => w.url().includes('index.html')));
   // Accept the self-signed certificate the way a user would, through the real prompt.
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof dialog.showMessageBox; });
