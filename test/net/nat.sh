@@ -13,7 +13,7 @@ cd "$(dirname "$0")/../.."
 OUT=$(mktemp -d); SHOTS=$PWD/test-output; mkdir -p "$SHOTS"
 SRV=45.0.2.10 PORT=8443 ME=$(id -un)
 ns() { local n=$1; shift; sudo ip netns exec "$n" "$@"; }
-user() { local n=$1; shift; ns "$n" sudo -u "$ME" env PATH="$PATH" HOME="$HOME" SUIDESK_NET_TEST=1 NAT_MODE="$MODE" NAT_DIR="$OUT" NAT_SHOTS="$SHOTS" NAT_URL="https://$SRV:$PORT" "$@"; }
+user() { local n=$1; shift; ns "$n" sudo -u "$ME" env PATH="$PATH" HOME="$HOME" GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" SUIDESK_NET_TEST=1 NAT_MODE="$MODE" NAT_DIR="$OUT" NAT_SHOTS="$SHOTS" NAT_URL="https://$SRV:$PORT" "$@"; }
 ALL="sd-net sd-srv sd-ra sd-rb sd-a sd-b"
 cleanup() { touch "$OUT/done"; sleep 1; for n in $ALL; do sudo ip netns pids "$n" 2>/dev/null | xargs -r sudo kill 2>/dev/null || true; sudo ip netns del "$n" 2>/dev/null || true; done; }
 trap cleanup EXIT

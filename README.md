@@ -4,11 +4,11 @@
 
 | 端 | 被控 | 主控 | 状态 |
 |---|---|---|---|
-| Windows 桌面端 | 支持 | 支持 | 本机功能已实测；**联网部分未实测** |
-| 手机、平板、任意电脑的浏览器 | 不支持 | 支持（可添加到主屏幕） | 界面与手势已用模拟会话实测；**联网部分未实测** |
-| macOS / Linux(X11) 桌面端 | 代码已写 | 代码已写 | **完全未实测**，需在对应系统上打包 |
+| Windows 桌面端 | 支持 | 支持 | 本机功能已实测；连接已在云端 Windows 上实测 |
+| 手机、平板、任意电脑的浏览器 | 不支持 | 支持（可添加到主屏幕） | 桌面 Chrome/Edge 连接已在云端实测；手机界面与手势用模拟会话实测，**手机真机未实测** |
+| macOS / Linux(X11) 桌面端 | 代码已写 | 代码已写 | Linux 被控端已在云端实测（未打包）；**macOS 完全未实测**，需在对应系统上打包 |
 
-> 网络相关代码（信令、STUN/TURN、WebRTC、断线重连、文件传输通道）只做过类型检查、构建和人工复审，从未真正运行过。正式使用前请先完成下面的“验证”。
+> 网络部分由 GitHub Actions 自动测试（见 `.github/workflows/test.yml`）：信令、STUN/TURN、直连、UDP 打洞、打洞失败走中转、UDP 被封走 TCP 中转、断网恢复、文件传输、Docker 部署。路由器是模拟的，真实运营商网络和操作手感仍需用真机确认，见下面的“验证”。
 
 ## 部署服务器
 
@@ -43,6 +43,7 @@ docker compose up -d --build
 ```bash
 npm ci
 SUIDESK_NET_TEST=1 npm run test:net   # 信令、STUN/TURN
+bash test/net/nat.sh cone           # 仅 Linux，需先设置 SUIDESK_NET_TEST=1：模拟双路由器，可选 cone / sym / noudp
 SUIDESK_NET_TEST=1 npm run test:e2e   # 服务器 + 真实桌面端 + 浏览器，直连与强制中转各一遍（需要图形界面和 Edge/Chrome）
 ```
 
