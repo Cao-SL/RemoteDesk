@@ -1,6 +1,7 @@
 /** One end of the two-router test; started by nat.sh inside its own network. The ends talk through files only. */
 import './guard.ts';
 import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,7 +45,7 @@ async function viewer(): Promise<void> {
   const browser = await chromium.launch({ channel: 'chrome' });
   const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })).newPage();
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log('[viewer]', m.text()); });
-  const pass = (s: string) => console.log(`PASS ${mode}: ${s}`);
+  const pass = (s: string) => console.log(`${process.env.GITHUB_ACTIONS ? '::notice::' : ''}PASS ${mode}: ${s}`);
   /** Moving the mouse here must move the real pointer over there: proves picture geometry, input channel and injection. */
   const pointer = async (fx: number, fy: number) => {
     const b = (await page.locator('video').boundingBox())!, want = { x: fx * h.screen.width, y: fy * h.screen.height };
@@ -66,6 +67,27 @@ async function viewer(): Promise<void> {
     if (mode !== 'cone') { await sleep(5000); if (!(await route())) throw new Error('route did not stay on the relay'); }
     await pointer(0.25, 0.75); await pointer(0.75, 0.4);
     pass('remote pointer follows');
+
+    // There and back again, compared byte for byte.
+    const name = `suidesk-${mode}.bin`, body = randomBytes(20_000_000), sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+    const finished = (n: number) => async () => {
+      const bad = await page.locator('.transfers li.fail').allInnerTexts();
+      if (bad.length) console.log('[transfer]', bad.join(' | '));
+      return (await page.locator('.transfers li.ok').count()) === n;
+    };
+    await page.getByLabel('文件传输').click();
+    await until('remote folders', () => page.locator('.files .item').count());
+    const t1 = Date.now();
+    await page.locator('.files input[type=file]').setInputFiles({ name, mimeType: 'application/octet-stream', buffer: body });
+    await until('upload', finished(1), 60_000);
+    const up = (Date.now() - t1) / 1000;
+    await page.locator('.files .item', { hasText: '下载' }).click();
+    const saved = page.waitForEvent('download', { timeout: 60_000 });
+    await page.locator('.files .item', { hasText: name }).click();
+    if (sha(readFileSync(await (await saved).path())) !== sha(body)) throw new Error('file came back different');
+    await until('download', finished(2), 60_000);
+    pass(`20 MB file sent (${up.toFixed(1)} s) and fetched back intact`);
+    await page.locator('.files').getByLabel('关闭').click();
 
     const router = (...a: string[]) => execFileSync('sudo', ['ip', 'netns', 'exec', 'sd-rb', 'iptables', ...a]);
     router('-I', 'FORWARD', '-j', 'DROP');

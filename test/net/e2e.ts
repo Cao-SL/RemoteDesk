@@ -34,7 +34,7 @@ try {
     await until('picture', () => page.evaluate(() => (document.querySelector('video')?.videoWidth ?? 0) > 0));
     const want = relay ? '服务器中转' : '直连';
     const stats = await until('route', async () => { const t = await page.innerText('.stats'); return t.includes(want) ? t : null; });
-    console.log(`PASS ${relay ? 'relay' : 'direct'}:`, stats.replace(/\s+/g, ' '));
+    console.log(`${process.env.GITHUB_ACTIONS ? '::notice::' : ''}PASS ${relay ? 'relay' : 'direct'}:`, stats.replace(/\s+/g, ' '));
     if ((await state()).sessions.length !== 1) throw new Error('host does not list the session');
     await page.getByLabel('断开连接').click();
     await until('session gone', async () => (await state()).sessions.length === 0);

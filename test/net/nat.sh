@@ -53,5 +53,6 @@ for _ in $(seq 50); do user sd-b curl -skf "https://$SRV:$PORT/healthz" >/dev/nu
 user sd-b curl -skf "https://$SRV:$PORT/healthz" >/dev/null || { echo 'server unreachable from behind the router' >&2; exit 1; }
 if ns sd-b ping -c1 -W1 192.168.11.2 >/dev/null 2>&1; then echo 'the two private networks are not isolated' >&2; exit 1; fi
 
+mkdir -p "$HOME/Downloads"
 user sd-a xvfb-run -a -s '-screen 0 1280x800x24' node test/net/nat-end.ts host &
 user sd-b node test/net/nat-end.ts viewer
