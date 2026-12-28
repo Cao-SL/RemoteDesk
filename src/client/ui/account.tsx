@@ -52,13 +52,13 @@ export interface LoginResult { token: string; name: string; admin?: boolean }
 export function Login({ server, setServer, device, done, note }: {
   server: string; setServer?: (url: string) => Promise<string | null>; device: () => NewDevice; done: (r: LoginResult) => void; note?: string;
 }) {
-  const [user, setUser] = useState(''), [pass, setPass] = useState(''), [url, setUrl] = useState(server), [edit, setEdit] = useState(!server), [busy, setBusy] = useState(false), [err, setErr] = useState('');
-  const [reset, setReset] = useState(false);
+  const [user, setUser] = useState(''), [pass, setPass] = useState(''), [url, setUrl] = useState(server), [change, setEdit] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const [reset, setReset] = useState(false), edit = change || !server;
   const submit = async (e: Event) => {
     e.preventDefault(); setBusy(true); setErr('');
     try {
       let at = server;
-      if (setServer && (edit || !server)) {
+      if (setServer && edit) {
         if (!url.trim()) { setErr('请填写服务器地址'); return; }
         const bad = await setServer(url);
         if (bad) { setErr(bad); return; }
@@ -80,7 +80,7 @@ export function Login({ server, setServer, device, done, note }: {
       </form>
       <div class="actions between">
         <button class="quiet" onClick={() => setReset(!reset)}>没有账号或忘记密码</button>
-        {setServer && !edit && <button class="quiet" onClick={() => setEdit(true)}>更换服务器</button>}
+        {setServer && !edit && <button class="quiet" onClick={() => { setUrl(server); setEdit(true); }}>更换服务器</button>}
       </div>
       {reset && <p class="hint">账号由管理员创建。请联系管理员发给你一个链接，打开后就能设置密码。</p>}
     </Gate>
