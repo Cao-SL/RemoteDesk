@@ -1,0 +1,42 @@
+name: picture
+# Measures picture delay with the relay an ocean away. Numbers appear as notices on the run page.
+on:
+  workflow_dispatch:
+  push:
+    paths: [test/net/picture.ts, src/client/core/**, .github/workflows/picture.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  SUIDESK_NET_TEST: "1"
+jobs:
+  far:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: now, lab: '[{"name":"now"},{"name":"now loss1","loss":1},{"name":"now 3M","rate":3}]' }
+          - { id: vp9-detail, lab: '[{"name":"vp9 detail","hint":"detail"},{"name":"vp9 detail loss1","hint":"detail","loss":1},{"name":"vp9 detail 3M","hint":"detail","rate":3}]' }
+          - { id: av1-detail, lab: '[{"name":"av1 detail","codec":"video/av1","hint":"detail"},{"name":"av1 detail loss1","codec":"video/av1","hint":"detail","loss":1},{"name":"av1 detail 3M","codec":"video/av1","hint":"detail","rate":3}]' }
+          - { id: h264, lab: '[{"name":"h264 motion","codec":"video/h264"},{"name":"h264 motion loss1","codec":"video/h264","loss":1},{"name":"h264 detail","codec":"video/h264","hint":"detail"}]' }
+          - { id: start, lab: '[{"name":"vp9 detail start12M","hint":"detail","start":12000},{"name":"vp9 detail start12M max20","hint":"detail","start":12000,"max":20},{"name":"vp9 detail L1T3 loss1","hint":"detail","mode":"L1T3","loss":1}]' }
+          - { id: text, lab: '[{"name":"av1 text","codec":"video/av1","hint":"text"},{"name":"vp9 text loss1","hint":"text","loss":1},{"name":"av1 motion","codec":"video/av1"}]' }
+    name: far (${{ matrix.id }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env: { PICTURE_LAB: "${{ matrix.lab }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npx install-electron && npm run build
+      - run: |
+          sudo chown root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          sudo apt-get update -q && sudo apt-get install -qy xvfb libxtst6 iptables iproute2
+          sudo modprobe sch_netem || { sudo apt-get install -qy "linux-modules-extra-$(uname -r)" && sudo modprobe sch_netem; }
+      - shell: bash
+        run: mkdir -p test-output && bash test/net/nat.sh far 2>&1 | tee test-output/log.txt
+      - if: failure()
+        run: tail -c 3500 test-output/log.txt | awk '{gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0}' | sed 's/^/::error title=log::/'; echo

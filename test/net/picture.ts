@@ -52,7 +52,7 @@ async function host(): Promise<void> {
     const hint = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'contentHint')!;
     Object.defineProperty(MediaStreamTrack.prototype, 'contentHint', { get: hint.get, set(v) { hint.set!.call(this, this.kind === 'video' && g.lab.hint ? g.lab.hint : v); } });
     const sr = PC.prototype.setRemoteDescription;
-    PC.prototype.setRemoteDescription = function (d: any) { return sr.call(this, g.lab.start ? { ...d, sdp: d.sdp.replace(/x-google-start-bitrate=\d+/g, `x-google-start-bitrate=${g.lab.start}`) } : d) as any; };
+    PC.prototype.setRemoteDescription = function (d: any) { return (sr as any).call(this, g.lab.start ? { ...d, sdp: d.sdp.replace(/x-google-start-bitrate=\d+/g, `x-google-start-bitrate=${g.lab.start}`) } : d) as any; };
   });
   const [content] = await Promise.all([app.waitForEvent('window'), app.evaluate(({ BrowserWindow }, html) => {
     const w = new BrowserWindow({ x: 0, y: 0, width: 1280, height: 800, frame: false, alwaysOnTop: true, webPreferences: { partition: 'content', backgroundThrottling: false } });
