@@ -46,7 +46,7 @@ export function planEncoding(q: Quality, src: { w: number; h: number }, view: { 
   if (scale < 1.15) scale = 1; // resampling text by a few percent only blurs it
   const px = (src.w * src.h) / (scale * scale), ref = 1920 * 1080, k = Math.min(3, Math.max(0.5, px / ref));
   switch (q) {
-    case 'smooth': return { maxBitrate: 3e6, scale, fps: Math.min(fps, 60), hint: 'motion', degrade: 'maintain-framerate' };
+    case 'smooth': return { maxBitrate: 3e6, scale, fps: Math.min(fps, 60), hint: 'detail', degrade: 'maintain-framerate' };
     case 'balanced': return { maxBitrate: 8e6 * k, scale, fps: Math.min(fps, 60), hint: 'detail', degrade: 'balanced' };
     case 'sharp': return { maxBitrate: 18e6 * k, scale, fps: Math.min(fps, 60), hint: 'detail', degrade: 'maintain-resolution' };
     case 'original': return { maxBitrate: 40e6 * k, scale: 1, fps, hint: 'detail', degrade: 'maintain-resolution' };

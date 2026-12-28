@@ -3,7 +3,7 @@ name: picture
 on:
   workflow_dispatch:
   push:
-    paths: [test/net/picture.ts, src/client/core/**, test/capture/**, .github/workflows/picture.yml]
+    paths: [test/net/picture.ts, src/client/core/**, .github/workflows/picture.yml]
 permissions:
   contents: read
 concurrency:
@@ -12,26 +12,15 @@ concurrency:
 env:
   SUIDESK_NET_TEST: "1"
 jobs:
-  # Screen capture alone, no network: is the capture itself what limits the frame rate?
-  capture:
-    runs-on: windows-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with: { node-version: 22, cache: npm }
-      - run: npm ci && npx install-electron
-      - shell: bash
-        run: |
-          for hi in "" 1; do for fr in 60 120; do HIRES=$hi FR=$fr timeout 40 node_modules/electron/dist/electron.exe test/capture/main.cjs 2>&1 | grep -E 'CAPTURE|^timer|^ERR|^timeout' || true; done; done
   far:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: old-new, screen: 1280x800, lab: '[{"name":"old","codec":"video/vp9","hint":"motion"},{"name":"new"},{"name":"new 3M","rate":3}]' }
-          - { id: old-new-hd, screen: 1920x1080, lab: '[{"name":"1080 old","codec":"video/vp9","hint":"motion"},{"name":"1080 new"},{"name":"1080 new smooth","quality":"smooth"}]' }
-          - { id: loss, screen: 1280x800, lab: '[{"name":"old loss1","codec":"video/vp9","hint":"motion","loss":1},{"name":"new loss1","loss":1},{"name":"new sharp","quality":"sharp"}]' }
+          - { id: small, screen: 1280x800, lab: '[{"name":"old","codec":"video/vp9","hint":"motion"},{"name":"new"},{"name":"new 3M","rate":3}]' }
+          - { id: hd, screen: 1920x1080, lab: '[{"name":"1080 old","codec":"video/vp9","hint":"motion"},{"name":"1080 new"},{"name":"1080 new 3M","rate":3}]' }
+          - { id: smooth, screen: 1920x1080, lab: '[{"name":"1080 smooth as video","quality":"smooth","hint":"motion"},{"name":"1080 smooth","quality":"smooth"},{"name":"1080 smooth 3M","quality":"smooth","rate":3}]' }
+          - { id: loss, screen: 1280x800, lab: '[{"name":"old loss1","codec":"video/vp9","hint":"motion","loss":1},{"name":"new loss1","loss":1}]' }
     name: far (${{ matrix.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 12
