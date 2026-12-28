@@ -40,10 +40,10 @@ try {
     await user.reload();
     await row.click();
     if (!relay) {
-      await user.getByLabel('密码', { exact: true }).fill('wrongpass'); await user.getByRole('button', { name: '连接' }).click();
+      await user.getByLabel('密码', { exact: true }).fill('wrongpass'); await user.getByRole('button', { name: '连接', exact: true }).click();
       await until('wrong password refused', async () => (await user.innerText('body')).includes('密码不正确'));
     }
-    await user.getByLabel('密码', { exact: true }).fill(s.tempPassword); await user.getByRole('button', { name: '连接' }).click();
+    await user.getByLabel('密码', { exact: true }).fill(s.tempPassword); await user.getByRole('button', { name: '连接', exact: true }).click();
     await picture(user);
     const want = relay ? '服务器中转' : '直连';
     const stats = await until('route', async () => { const t = await user.innerText('.stats'); return t.includes(want) ? t : null; });
@@ -55,14 +55,14 @@ try {
   }
   await app.evaluate(() => window.desk!.app!.update({ forceRelay: false }));
 
-  const used = await until('relay traffic is counted', async () => { await admin.reload(); await admin.getByRole('button', { name: '账号管理' }).click(); const t = await admin.locator('tr', { hasText: 'alice' }).locator('[data-l=本月中转]').innerText(); return /^0 B/.test(t) ? null : t; }, 40_000);
+  const used = await until('relay traffic is counted', async () => { await admin.reload(); await admin.getByRole('button', { name: '账号管理', exact: true }).click(); const t = await admin.locator('tr', { hasText: 'alice' }).locator('[data-l=本月中转]').innerText(); return /^0 B/.test(t) ? null : t; }, 40_000);
   pass(`relay traffic counted: ${used.replace(/\s+/g, ' ')}`);
 
   // A helper without an account: the link works once, for one person.
   await app.evaluate(() => { navigator.clipboard.writeText = async (t) => { (window as any).copied = t; }; });
-  await app.getByRole('button', { name: '扫码协助' }).click(); await app.getByRole('button', { name: '复制协助链接' }).click();
+  await app.getByRole('button', { name: '扫码协助', exact: true }).click(); await app.getByRole('button', { name: '复制协助链接' }).click();
   const link = await until('assist link', async () => { const t = await app.evaluate(() => (window as any).copied as string | undefined); return t?.includes('/#a=') ? t : null; });
-  await app.getByRole('button', { name: '关闭' }).click();
+  await app.getByRole('button', { name: '关闭', exact: true }).click();
   const helper = await (await browser.newContext()).newPage(); watch(helper);
   await helper.goto(link); await picture(helper);
   if (helper.url().includes('#')) throw new Error('the secret stays in the address bar');
@@ -76,23 +76,23 @@ try {
   // Removing a lost phone ends its direct connection too, which the server has no part in.
   const lost = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(); watch(lost);
   await lost.goto(url); await signInDesktop(lost, 'alice');
-  await lost.locator('button.item:not([disabled])').first().click(); await lost.getByLabel('密码', { exact: true }).fill((await state()).tempPassword); await lost.getByRole('button', { name: '连接' }).click(); await picture(lost);
+  await lost.locator('button.item:not([disabled])').first().click(); await lost.getByLabel('密码', { exact: true }).fill((await state()).tempPassword); await lost.getByRole('button', { name: '连接', exact: true }).click(); await picture(lost);
   await user.getByLabel('账号和设置').click(); await user.locator('li', { hasText: '网页' }).getByRole('button').first().click();
   await until('removed device is cut off', async () => (await state()).sessions.length === 0);
   await until('removed device has to sign in', () => lost.evaluate(() => !JSON.parse(localStorage.getItem('suidesk.token') ?? '""')), 90_000);
-  await user.getByRole('button', { name: '完成' }).click();
+  await user.getByRole('button', { name: '完成', exact: true }).click();
   pass('removing a device ends its session and its login');
 
   // Disabling the account cuts a running session.
-  await row.click(); await user.getByLabel('密码', { exact: true }).fill((await state()).tempPassword); await user.getByRole('button', { name: '连接' }).click(); await picture(user);
-  await admin.locator('tr', { hasText: 'alice' }).getByRole('button', { name: '编辑' }).click();
-  await admin.locator('.row', { hasText: '停用账号' }).locator('input').check(); await admin.getByRole('button', { name: '保存' }).click();
+  await row.click(); await user.getByLabel('密码', { exact: true }).fill((await state()).tempPassword); await user.getByRole('button', { name: '连接', exact: true }).click(); await picture(user);
+  await admin.locator('tr', { hasText: 'alice' }).getByRole('button', { name: '编辑', exact: true }).click();
+  await admin.locator('.row', { hasText: '停用账号' }).locator('input').check(); await admin.getByRole('button', { name: '保存', exact: true }).click();
   await until('session cut', async () => { const x = await state(); return x.link === 'disabled' && x.sessions.length === 0; });
   pass('disabling an account disconnects it');
-  await admin.locator('tr', { hasText: 'alice' }).getByRole('button', { name: '编辑' }).click();
+  await admin.locator('tr', { hasText: 'alice' }).getByRole('button', { name: '编辑', exact: true }).click();
   await admin.getByRole('button', { name: '删除账号' }).click();
   await until('account gone', async () => !(await admin.locator('tr', { hasText: 'alice' }).count()));
   console.log('ALL PASSED');
-} catch (e) { console.error('FAIL', e); code = 1; }
+} catch (e) { console.error('FAIL', e); if (process.env.GITHUB_ACTIONS) console.log('::error::FAIL ' + String((e as Error).stack).replace(/%/g, '%25').replace(/\n/g, '%0A').slice(0, 1500)); code = 1; }
 await browser.close(); await host.close().catch(() => {}); server.kill();
 process.exit(code);

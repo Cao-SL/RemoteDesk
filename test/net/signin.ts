@@ -13,7 +13,7 @@ export function setupLink(env: Record<string, string | undefined>, url: string):
 export async function choosePassword(p: Page, link: string): Promise<void> {
   await p.goto('about:blank'); await p.goto(link);
   await p.locator('[name=new-password]').fill(PASS); await p.locator('[name=repeat-password]').fill(PASS);
-  await p.getByRole('button', { name: '保存并登录' }).click();
+  await p.getByRole('button', { name: '保存并登录', exact: true }).click();
 }
 /** Creates the administrator and one customer; returns the administrator's page and the customer's signed-in page. */
 export async function createAccounts(browser: Browser, setup: string, name: string): Promise<{ admin: Page; user: Page }> {
@@ -22,9 +22,9 @@ export async function createAccounts(browser: Browser, setup: string, name: stri
   await choosePassword(admin, setup); await settle(admin, '账号管理');
   await admin.getByRole('button', { name: '新建账号' }).click();
   await admin.locator('[name=name]').fill(name);
-  await admin.getByRole('button', { name: '创建' }).click();
-  const invite = await admin.getByLabel('设置链接').inputValue();
-  await admin.getByRole('button', { name: '关闭' }).click();
+  await admin.getByRole('button', { name: '创建', exact: true }).click();
+  const invite = await admin.getByRole('textbox', { name: '设置链接' }).inputValue();
+  await admin.getByRole('button', { name: '关闭', exact: true }).click();
   const user = await (await ctx()).newPage();
   await choosePassword(user, invite); await settle(user, '我的电脑');
   return { admin, user };

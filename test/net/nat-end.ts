@@ -64,7 +64,7 @@ async function viewer(): Promise<void> {
     await page.evaluate(() => localStorage.setItem('suidesk.stats', 'true'));
     await page.reload();
     await page.locator('button.item:not([disabled])').first().click();
-    await page.getByLabel('密码', { exact: true }).fill(h.password); await page.getByRole('button', { name: '连接' }).click();
+    await page.getByLabel('密码', { exact: true }).fill(h.password); await page.getByRole('button', { name: '连接', exact: true }).click();
     await until('picture', () => page.evaluate(() => (document.querySelector('video')?.videoWidth ?? 0) > 0));
     const want = mode === 'cone' ? 'P2P 直连' : '服务器中转';
     const route = async () => { const t = (await page.innerText('.stats')).replace(/\s+/g, ' '); return t.includes(want) && (mode !== 'noudp' || t.includes('TCP')) ? t : null; };
