@@ -12,18 +12,20 @@ import { isPublicV4 } from '../../src/server/limits.ts';
 
 const PORT = 34780, SECRET = 'test-secret';
 const srv = new TurnServer({ port: PORT, secret: SECRET, externalIp: '127.0.0.1', minPort: 34800, maxPort: 34899, allowPrivatePeers: false, maxAllocations: 10, maxPerUser: 2, maxMbps: 50, log: () => {} });
-before(() => srv.start());
+const relayed = new Map<string, number>(), stopped = new Set<string>();
+const metered = new TurnServer({ port: PORT + 1, secret: SECRET, externalIp: '127.0.0.1', minPort: 34900, maxPort: 34999, allowPrivatePeers: false, maxAllocations: 10, maxPerUser: 2, maxMbps: 50, log: () => {}, onUsage: (a, n) => relayed.set(a, (relayed.get(a) ?? 0) + n), mayRelay: (a) => a === 'abc123' && !stopped.has(a) });
+before(async () => { await srv.start(); await metered.start(); });
 after(() => setTimeout(() => process.exit(), 50));
 
 class Client {
   sock = dgram.createSocket('udp4'); cred = turnCredentials(SECRET, 'u' + randomBytes(3).toString('hex'), 600);
-  realm = ''; nonce = ''; q: Buffer[] = []; w: ((b: Buffer) => void)[] = [];
+  port = PORT; realm = ''; nonce = ''; q: Buffer[] = []; w: ((b: Buffer) => void)[] = [];
   async open() { this.sock.on('message', (b) => { const f = this.w.shift(); f ? f(b) : this.q.push(b); }); this.sock.bind(0, '127.0.0.1'); await once(this.sock, 'listening'); return this; }
   recv(ms = 1000) { return this.q.length ? Promise.resolve(this.q.shift()!) : new Promise<Buffer>((res, rej) => { this.w.push(res); setTimeout(() => rej(new Error('timeout')), ms).unref(); }); }
   get key() { return longTermKey(this.cred.username, this.realm, this.cred.credential); }
   async req(method: number, attrs: [number, Buffer][], auth = true, tid = randomBytes(12)): Promise<StunMessage> {
     const full: [number, Buffer][] = auth ? [...attrs, [Attr.Username, Buffer.from(this.cred.username)], [Attr.Realm, Buffer.from(this.realm)], [Attr.Nonce, Buffer.from(this.nonce)]] : attrs;
-    this.sock.send(encode(method, Class.Request, tid, full, auth ? this.key : undefined), PORT, '127.0.0.1');
+    this.sock.send(encode(method, Class.Request, tid, full, auth ? this.key : undefined), this.port, '127.0.0.1');
     return decode(await this.recv())!;
   }
   async allocate() {
@@ -73,4 +75,16 @@ test('TCP framing survives fragmentation', async () => {
   s.write(m.subarray(0, 7)); await new Promise((r) => setTimeout(r, 30)); s.write(Buffer.concat([m.subarray(7), m]));
   let b = Buffer.alloc(0); while (b.length < 64) b = Buffer.concat([b, (await once(s, 'data'))[0]]);
   assert.equal(decode(b)!.cls, Class.Success); s.destroy();
+});
+test('relay traffic is counted per account, and a stopped account cannot go on with old credentials', async () => {
+  const make = async (label: string) => { const c = await new Client().open(); c.port = PORT + 1; c.cred = turnCredentials(SECRET, label, 600); return c; };
+  assert.equal(code((await (await make('ffffff.s')).allocate()).ok), 403); assert.equal(code((await (await make('plain')).allocate()).ok), 403);
+  const a = await make('abc123.one'), b = await make('abc123.two'), A = await a.allocate(), B = await b.allocate();
+  for (const [c, to] of [[a, B], [b, A]] as const) { const tid = randomBytes(12); assert.equal((await c.req(Method.CreatePermission, [peer('127.0.0.1', to.addr!.port, tid)], true, tid)).cls, Class.Success); }
+  const tid = randomBytes(12); a.sock.send(encode(Method.Send, Class.Indication, tid, [peer('127.0.0.1', B.addr!.port, tid), [Attr.Data, Buffer.alloc(500)]]), PORT + 1, '127.0.0.1');
+  await b.recv();
+  for (let i = 0; i < 120 && !relayed.size; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal(relayed.get('abc123'), 500);
+  stopped.add('abc123'); metered.stopAccount('abc123'); assert.equal(metered.stats.allocations, 0);
+  const again = await make('abc123.one'); assert.equal(code((await again.allocate()).ok), 403);
 });

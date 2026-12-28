@@ -8,7 +8,7 @@
 | 手机、平板、任意电脑的浏览器 | 不支持 | 支持（可添加到主屏幕） | 桌面 Chrome/Edge 连接已在云端实测；手机界面与手势用模拟会话实测，**手机真机未实测** |
 | macOS / Linux(X11) 桌面端 | 代码已写 | 代码已写 | Linux 被控端已在云端实测（未打包）；**macOS 完全未实测**，需在对应系统上打包 |
 
-> 网络部分由 GitHub Actions 自动测试（见 `.github/workflows/test.yml`）：信令、STUN/TURN、直连、UDP 打洞、打洞失败走中转、UDP 被封走 TCP 中转、断网恢复、文件传输、Docker 部署。路由器是模拟的，真实运营商网络和操作手感仍需用真机确认，见下面的“验证”。
+> 网络部分由 GitHub Actions 自动测试（见 `.github/workflows/test.yml`）：账号隔离与停用、扫码协助、信令、STUN/TURN、直连、UDP 打洞、打洞失败走中转、UDP 被封走 TCP 中转、断网恢复、文件传输、Docker 部署。路由器是模拟的，真实运营商网络和操作手感仍需用真机确认，见下面的“验证”。
 
 ## 部署服务器
 
@@ -16,9 +16,12 @@
 
 ```bash
 cd deploy
-cp .env.example .env    # 填 DOMAIN、EXTERNAL_IP，建议同时设置 ACCESS_KEY
+cp .env.example .env    # 填 DOMAIN、EXTERNAL_IP，其余可用默认值
 docker compose up -d --build
+docker compose exec suidesk node server/server.mjs --setup-link   # 打印管理员的设置链接
 ```
+
+用浏览器打开打印出的链接，设置管理员密码。链接 24 小时内有效，只能用一次；忘记管理员密码时，重新执行最后一条即可。
 
 防火墙和云安全组放行：
 
@@ -32,9 +35,18 @@ docker compose up -d --build
 
 ## 使用
 
-1. 运行 `release/SuiDesk-Setup-1.0.0.exe`（或免安装的 Portable 版）。安装包没有代码签名，Windows 会提示“未知发布者”。
-2. 在“设置”里填服务器地址，若服务器设了 `ACCESS_KEY` 也一并填入。首页会出现 9 位设备码和临时密码。
-3. 在另一台电脑上打开随控，或用手机扫首页的二维码，或直接用浏览器打开服务器地址，输入设备码和密码。
+**管理员**：浏览器登录后点“账号管理”，新建账号，把生成的链接发给对方。可以设置每个账号的有效期、电脑数和每月中转流量，也可以随时停用。没有自助注册。
+
+**用户**：
+
+1. 打开管理员发来的链接，设置密码。
+2. 运行 `release/SuiDesk-Setup-1.1.0.exe`（或免安装的 Portable 版）。安装包没有代码签名，Windows 会提示“未知发布者”。
+3. 用同一账号登录。之后开机自动上线，不用再登录。
+4. 在另一台电脑上打开随控，或用手机浏览器打开服务器地址，登录同一账号，在“我的电脑”里点要连接的那台，输入它的密码。信任之后可以免密。
+
+**请别人帮忙**：在自己电脑上点“扫码协助”，让对方扫码或打开链接。对方不需要账号，链接 10 分钟内有效，只能给一个人用一次。
+
+登录账号只决定能看到哪些电脑，要控制一台电脑仍然需要那台电脑自己的密码。不同账号之间互相看不到、连不上。
 
 手机手势（触控板模式）：滑动移动光标；轻点左键；双指轻点或长按为右键；轻点后按住滑动为拖拽；双指滑动滚动；双指捏合缩放；三指轻点开关键盘。工具栏可切换为“直接点按画面”。
 
@@ -70,16 +82,16 @@ PowerShell 里先执行 `$env:SUIDESK_NET_TEST='1'`。不设这个变量，两�
 
 ```bash
 npm run typecheck    # 类型检查
-npm test             # 不联网的单元测试（加密认证）
+npm test             # 不联网的单元测试（加密认证、账号规则）
 npm run test:local   # Windows 本机实测：输入注入、采集、界面。会接管鼠标约 1 分钟，不联网
 npm run desktop      # 运行桌面端
-npm run dist:win     # 打包，macOS / Linux 用 dist:mac / dist:linux
+npm run dist:win     # 打包。先设 SUIDESK_DEFAULT_SERVER=https://你的域名，安装后就不用填服务器地址；macOS / Linux 用 dist:mac / dist:linux
 ```
 
 | 目录 | 内容 |
 |---|---|
 | `src/shared` | 协议、PAKE 认证、端到端加密 |
-| `src/server` | 信令、STUN/TURN、网页服务 |
+| `src/server` | 账号、信令、STUN/TURN、网页服务 |
 | `src/client/core` | 被控引擎、控制会话、手势、文件传输 |
 | `src/client/ui` | 桌面、网页、手机共用的界面 |
 | `src/desktop` | Electron 主进程、系统输入注入、文件访问 |

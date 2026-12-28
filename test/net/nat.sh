@@ -48,7 +48,9 @@ lan() {
 }
 lan sd-ra sd-a 192.168.11; lan sd-rb sd-b 192.168.12
 
-user sd-srv env PUBLIC_HOST=$SRV EXTERNAL_IP=$SRV PORT=$PORT DATA_DIR="$OUT/srv" node dist/server/server.mjs &
+SERVER=(env PUBLIC_HOST=$SRV EXTERNAL_IP=$SRV PORT=$PORT DATA_DIR="$OUT/srv" node dist/server/server.mjs)
+user sd-srv "${SERVER[@]}" --setup-link | grep -oE '/#join=.*' > "$OUT/setup"
+user sd-srv "${SERVER[@]}" &
 for _ in $(seq 50); do user sd-b curl -skf "https://$SRV:$PORT/healthz" >/dev/null && break; sleep 0.2; done
 user sd-b curl -skf "https://$SRV:$PORT/healthz" >/dev/null || { echo 'server unreachable from behind the router' >&2; exit 1; }
 if ns sd-b ping -c1 -W1 192.168.11.2 >/dev/null 2>&1; then echo 'the two private networks are not isolated' >&2; exit 1; fi

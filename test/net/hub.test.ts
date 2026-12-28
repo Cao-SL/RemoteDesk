@@ -4,64 +4,150 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Accounts, createSetup } from '../../src/server/accounts.ts';
+import type { Limits } from '../../src/shared/account.ts';
 import { DeviceStore } from '../../src/server/devices.ts';
 import { Hub } from '../../src/server/hub.ts';
 import { createKeyPair, identityFrom } from '../../src/shared/identity.ts';
 import { lv } from '../../src/shared/bytes.ts';
 import { boostStartBitrate, planEncoding } from '../../src/client/core/rtc.ts';
 
-const file = join(mkdtempSync(join(tmpdir(), 'suidesk-hub-')), 'devices.json');
-const mkHub = (accessKey?: string) => new Hub({ devices: new DeviceStore(file), accessKey, log: () => {}, iceServers: (h, sid) => [{ urls: [`stun:${h}`], username: sid }] });
-function client(hub: Hub, ip = '198.51.100.1') {
-  const got: any[] = []; let closed = false;
+const LIM: Limits = { label: '', expires: 0, maxDevices: 0, quota: 0, disabled: false };
+const PASS = 'goodpass12';
+let dirs = 0;
+async function world() {
+  const dir = mkdtempSync(join(tmpdir(), `suidesk-hub${dirs++}-`)), accounts = new Accounts(join(dir, 'accounts.json')), stopped: string[] = [];
+  const hub = new Hub({ accounts, devices: new DeviceStore(join(dir, 'devices.json')), log: () => {}, stopRelay: (id) => { stopped.push(id); }, iceServers: (h, sid, acc) => [{ urls: [`stun:${h}`], username: `${sid}|${acc}` }] });
+  const user = async (name: string, l: Partial<Limits> = {}) => { const u = accounts.add(name, { ...LIM, ...l }); await accounts.claim(accounts.invite(u), PASS, { name: 'first', os: 'x', kind: 'web' }); return u; };
+  return { dir, hub, accounts, stopped, user };
+}
+type World = Awaited<ReturnType<typeof world>>;
+let ips = 1;
+function client(hub: Hub, ip = `198.51.${100 + (ips >> 8)}.${ips++ & 255}`) {
+  const got: any[] = []; let closed = false, n = 0;
   const c = hub.connect({ send: (s) => { got.push(JSON.parse(s)); }, close: () => { closed = true; } }, ip, 'relay.example');
-  return { got, send: (m: unknown) => c.message(JSON.stringify(m)), close: c.close, get closed() { return closed; },
-    async next(t: string) { for (let i = 0; i < 200; i++) { const k = got.findIndex((m) => m.t === t); if (k >= 0) return got.splice(k, 1)[0]; await new Promise((r) => setTimeout(r, 5)); } throw new Error(`no ${t}: ${JSON.stringify(got)}`); } };
+  const next = async (t: string, ok: (m: any) => boolean = () => true) => { for (let i = 0; i < 400; i++) { const k = got.findIndex((m) => m.t === t && ok(m)); if (k >= 0) return got.splice(k, 1)[0]; await new Promise((r) => setTimeout(r, 5)); } throw new Error(`no ${t}: ${JSON.stringify(got)}`); };
+  const send = (m: unknown) => c.message(JSON.stringify(m));
+  const call = async (op: string, a: unknown = {}) => { const id = ++n; send({ t: 'call', n: id, op, a }); for (let i = 0; i < 1000; i++) { const k = got.findIndex((m) => (m.t === 'result' || m.t === 'refused') && m.n === id); if (k >= 0) { const m = got.splice(k, 1)[0]; return m.t === 'result' ? m.d : m.code; } await new Promise((r) => setTimeout(r, 5)); } throw new Error('no answer to ' + op); };
+  return { got, ip, send, call, next, close: c.close, get closed() { return closed; } };
 }
-async function host(hub: Hub, id?: Awaited<ReturnType<typeof identityFrom>>) {
+async function login(w: World, user: string, kind: 'desktop' | 'web') {
+  const { token } = await client(w.hub).call('login', { user, pass: PASS, device: { name: `${user} ${kind}`, os: 'win32', kind } });
+  return token as string;
+}
+async function signedIn(w: World, user: string, kind: 'desktop' | 'web' = 'web', token?: string) {
+  token ??= await login(w, user, kind);
+  const c = client(w.hub), { nonce } = await c.next('challenge');
+  c.send({ t: 'hello', v: 2, token }); await c.next('ready');
+  return { c, nonce, token };
+}
+async function host(w: World, user: string, id?: Awaited<ReturnType<typeof identityFrom>>) {
   id ??= await identityFrom(await createKeyPair());
-  const c = client(hub), { nonce } = await c.next('challenge');
-  c.send({ t: 'hello', v: 1 }); await c.next('ready');
+  const { c, nonce, token } = await signedIn(w, user, 'desktop');
   c.send({ t: 'register', pub: id.pub, sig: await id.sign(lv('suidesk-register', nonce)) });
-  return { c, id, code: (await c.next('registered')).id as string };
+  return { c, id, token, code: (await c.next('registered')).id as string };
 }
+async function helper(w: World, ticket: string, guest = 'g'.repeat(24)) { const c = client(w.hub); await c.next('challenge'); c.send({ t: 'hello', v: 2, ticket, guest }); return c; }
 
 test('register, connect, relay, grant, close', async () => {
-  const hub = mkHub(), h = await host(hub), v = client(hub, '198.51.100.2');
+  const w = await world(), u = await w.user('ann'), h = await host(w, 'ann'), { c: v } = await signedIn(w, 'ann');
   assert.match(h.code, /^[1-9]\d{8}$/);
-  v.send({ t: 'hello', v: 1 }); await v.next('ready');
   v.send({ t: 'connect', target: h.code });
   const { sid } = await v.next('connected'), inc = await h.c.next('incoming');
-  assert.equal(inc.sid, sid); assert.equal(inc.ip, '198.51.100.2');
+  assert.equal(inc.sid, sid); assert.equal(inc.ip, v.ip); assert.equal(inc.guest, false); assert.ok((await h.c.call('devices')).some((d: any) => d.id === inc.device), 'the computer can tell which device is controlling it');
   v.send({ t: 'relay', sid, d: 'x' }); assert.equal((await h.c.next('relay')).d, 'x');
   v.send({ t: 'grant', sid }); v.send({ t: 'ice', sid }); await new Promise((r) => setTimeout(r, 20));
   assert.ok(!v.got.some((m) => m.t === 'ice'), 'a viewer cannot grant itself relay access');
-  h.c.send({ t: 'grant', sid }); assert.equal((await v.next('ice')).servers[0].urls[0], 'stun:relay.example'); await h.c.next('ice');
+  h.c.send({ t: 'grant', sid }); const ice = await v.next('ice'); await h.c.next('ice');
+  assert.equal(ice.servers[0].urls[0], 'stun:relay.example'); assert.equal(ice.servers[0].username, `${sid}|${u.id}`);
   h.c.close(); await v.next('closed');
 });
 test('same key keeps its ID and replaces the old connection; forged signatures fail', async () => {
-  const hub = mkHub(), a = await host(hub), b = await host(hub, a.id);
+  const w = await world(); await w.user('ann');
+  const a = await host(w, 'ann'), b = await host(w, 'ann', a.id);
   assert.equal(a.code, b.code); assert.equal((await a.c.next('error')).code, 'replaced');
-  const x = client(hub); await x.next('challenge'); x.send({ t: 'hello', v: 1 }); await x.next('ready');
-  x.send({ t: 'register', pub: a.id.pub, sig: await a.id.sign(lv('suidesk-register', 'other-nonce')) });
-  assert.equal((await x.next('error')).code, 'bad-request');
+  const x = await signedIn(w, 'ann', 'desktop');
+  x.c.send({ t: 'register', pub: a.id.pub, sig: await a.id.sign(lv('suidesk-register', 'other-nonce')) });
+  assert.equal((await x.c.next('error')).code, 'bad-request');
+  const y = await signedIn(w, 'ann', 'web');
+  y.c.send({ t: 'register', pub: a.id.pub, sig: await a.id.sign(lv('suidesk-register', y.nonce)) });
+  assert.equal((await y.c.next('error')).code, 'bad-request', 'a browser login cannot pose as a computer');
 });
 test('sessions are private to their two ends', async () => {
-  const hub = mkHub(), h = await host(hub), v = client(hub), spy = client(hub, '198.51.100.9');
-  for (const c of [v, spy]) { c.send({ t: 'hello', v: 1 }); await c.next('ready'); }
+  const w = await world(); await w.user('ann');
+  const h = await host(w, 'ann'), { c: v } = await signedIn(w, 'ann'), { c: spy } = await signedIn(w, 'ann');
   v.send({ t: 'connect', target: h.code }); const { sid } = await v.next('connected');
   spy.send({ t: 'relay', sid, d: 'evil' }); spy.send({ t: 'close', sid }); v.send({ t: 'relay', sid, d: 'ok' });
   assert.equal((await h.c.next('relay')).d, 'ok');
 });
-test('unknown and offline look the same; access key; rate limit', async () => {
-  const hub = mkHub('s3cret'), v = client(hub);
-  assert.equal((await v.next('challenge')).keyRequired, true);
-  v.send({ t: 'hello', v: 1, key: 'nope' }); assert.equal((await v.next('error')).code, 'access-key'); assert.ok(v.closed);
-  const w = client(hub, '198.51.100.3'); w.send({ t: 'hello', v: 1, key: 's3cret' }); await w.next('ready');
-  for (let i = 0; i < 20; i++) w.send({ t: 'connect', target: '123456789' });
-  assert.equal((await w.next('error')).code, 'unavailable');
-  w.send({ t: 'connect', target: '123456789' }); await new Promise((r) => setTimeout(r, 20));
-  assert.ok(w.got.some((m) => m.code === 'rate-limited'));
+test('nothing works without signing in; guesses are limited', async () => {
+  const w = await world(); await w.user('ann');
+  for (const hello of [{ token: 'nope.nope' }, {}, { token: null }]) { const c = client(w.hub); c.send({ t: 'hello', v: 2, ...hello }); assert.equal((await c.next('error')).code, 'login'); assert.ok(c.closed); }
+  const old = client(w.hub); old.send({ t: 'hello', v: 1 }); assert.equal((await old.next('error')).code, 'version');
+  const raw = client(w.hub); assert.equal(await raw.call('users'), 'forbidden'); assert.equal(await raw.call('devices'), 'forbidden'); raw.send({ t: 'connect', target: '123456789' }); assert.ok(raw.closed);
+  const g = client(w.hub, '203.0.113.7'), dev = { name: 'x', os: 'x', kind: 'web' };
+  for (let i = 0; i < 10; i++) assert.equal(await g.call('login', { user: 'ann', pass: 'wrong pass ' + i, device: dev }), 'bad-login');
+  assert.equal(await g.call('login', { user: 'ann', pass: PASS, device: dev }), 'rate-limited');
+});
+test('accounts cannot see or reach each other', async () => {
+  const w = await world(); await w.user('ann'); await w.user('bob');
+  const h = await host(w, 'ann'), { c: bob } = await signedIn(w, 'bob');
+  bob.send({ t: 'connect', target: h.code }); assert.equal((await bob.next('error')).code, 'unavailable');
+  bob.send({ t: 'connect', target: '123456789' }); assert.equal((await bob.next('error')).code, 'unavailable', 'same answer as for a code that does not exist');
+  const mine = await bob.call('devices'); assert.ok(mine.every((d: any) => d.name !== 'ann desktop'));
+  const annPc = w.accounts.devices(w.accounts.users().find((u) => u.name === 'ann')!.id).find((d) => d.kind === 'desktop')!;
+  assert.equal(await bob.call('removeDevice', { id: annPc.id }), 'invalid');
+  for (const op of ['users', 'addUser', 'editUser', 'invite', 'signOutUser', 'removeUser']) assert.equal(await bob.call(op, { id: annPc.user, name: 'evil', ...LIM }), 'forbidden');
+  assert.ok(!h.c.got.some((m) => m.t === 'incoming'));
+});
+test('device list follows reality; removing a device ends its login', async () => {
+  const w = await world(); await w.user('ann');
+  const { c: v } = await signedIn(w, 'ann'); assert.equal((await v.call('devices')).filter((d: any) => d.online).length, 0);
+  const h = await host(w, 'ann'), on = (await v.next('devices', (m) => m.list.some((d: any) => d.online))).list.find((d: any) => d.online);
+  assert.equal(on.code, h.code); assert.equal(on.name, 'ann desktop');
+  await h.c.call('rename', { name: '前台\u202e电脑' }); await v.next('devices', (m) => m.list.some((d: any) => d.name === '前台电脑'));
+  assert.deepEqual(await v.call('removeDevice', { id: on.id }), {}); assert.equal((await h.c.next('error')).code, 'login'); assert.ok(h.c.closed);
+  const again = client(w.hub); again.send({ t: 'hello', v: 2, token: h.token }); assert.equal((await again.next('error')).code, 'login');
+  const { c: out, token } = await signedIn(w, 'ann'); assert.deepEqual(await out.call('logout'), {}); assert.equal(w.accounts.auth(token), null); assert.equal(await out.call('devices'), 'forbidden');
+});
+test('disabling an account disconnects it and stops its relay traffic', async () => {
+  const w = await world(), u = await w.user('ann'), h = await host(w, 'ann');
+  const boss = client(w.hub), { token } = await boss.call('claim', { invite: createSetup(w.dir), pass: 'admin pass 1', device: { name: 'b', os: 'b', kind: 'web' } }), { c: admin } = await signedIn(w, 'admin', 'web', token);
+  assert.ok(w.hub.mayRelay(u.id));
+  assert.deepEqual(await admin.call('editUser', { id: u.id, ...LIM, disabled: true }), {});
+  assert.equal((await h.c.next('error')).code, 'disabled'); assert.ok(h.c.closed); assert.deepEqual(w.stopped, [u.id]); assert.ok(!w.hub.mayRelay(u.id));
+  const c = client(w.hub); c.send({ t: 'hello', v: 2, token: h.token }); assert.equal((await c.next('error')).code, 'disabled');
+  await admin.call('editUser', { id: u.id, ...LIM }); const d = client(w.hub); d.send({ t: 'hello', v: 2, token: h.token }); await d.next('ready');
+  const r = await admin.call('addUser', { name: 'new one', ...LIM }); assert.equal(r, 'invalid');
+  const n = await admin.call('addUser', { name: 'newone', ...LIM }); assert.ok(n.invite); assert.equal((await admin.call('users')).users.length, 3);
+  await admin.call('removeUser', { id: u.id }); assert.equal((await d.next('error')).code, 'login');
+});
+test('used up allowance: direct connections go on, relay is not offered', async () => {
+  const w = await world(), u = await w.user('ann', { quota: 1000 }), h = await host(w, 'ann'), { c: v } = await signedIn(w, 'ann');
+  w.hub.usage(u.id, 1000); assert.deepEqual(w.stopped, [u.id]);
+  v.send({ t: 'connect', target: h.code }); const { sid } = await v.next('connected'); h.c.send({ t: 'grant', sid });
+  const ice = await v.next('ice'); assert.equal(ice.quota, true); assert.equal(ice.servers[0].username, `${sid}|null`);
+});
+test('assistance ticket: one computer, one helper, once', async () => {
+  const w = await world(); await w.user('ann'); await w.user('bob');
+  const h = await host(w, 'ann'), other = await host(w, 'ann'), { c: phone } = await signedIn(w, 'ann');
+  assert.equal(await phone.call('assist'), 'unavailable', 'only the computer itself can invite');
+  const stale = (await h.c.call('assist')).ticket, { ticket } = await h.c.call('assist');
+  assert.equal((await (await helper(w, stale)).next('error')).code, 'ticket', 'a new code withdraws the old one');
+  assert.equal((await (await helper(w, 'x'.repeat(24))).next('error')).code, 'ticket');
+
+  const v = await helper(w, ticket), late = await helper(w, ticket, 'h'.repeat(24)); await v.next('ready'); await late.next('ready');
+  assert.equal(await v.call('devices'), 'forbidden');
+  v.send({ t: 'connect', target: other.code }); assert.equal((await v.next('error')).code, 'unavailable', 'no other computer');
+  v.send({ t: 'connect', target: h.code }); const { sid } = await v.next('connected'); assert.equal((await h.c.next('incoming')).guest, true);
+  h.c.send({ t: 'grant', sid }); await v.next('ice');
+  assert.equal((await (await helper(w, ticket, 'h'.repeat(24))).next('error')).code, 'ticket', 'taken');
+  late.send({ t: 'connect', target: h.code }); const l = await late.next('connected'); h.c.send({ t: 'grant', sid: l.sid }); await late.next('closed'); assert.ok(!late.got.some((m) => m.t === 'ice'));
+
+  v.close(); const back = await helper(w, ticket); await back.next('ready'); // network change: the same helper may return
+  back.send({ t: 'connect', target: h.code }); const s2 = await back.next('connected'); h.c.send({ t: 'grant', sid: s2.sid }); await back.next('ice');
+  h.c.send({ t: 'close', sid: s2.sid, final: true }); await back.next('closed');
+  assert.equal((await (await helper(w, ticket)).next('error')).code, 'ticket', 'used up when the host ends the session');
 });
 test('SDP start bitrate and encoding plan', () => {
   const sdp = 'v=0\r\nm=audio 9 X 111\r\na=rtpmap:111 opus/48000/2\r\nm=video 9 X 96 102\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:102 H264/90000\r\na=fmtp:102 packetization-mode=1\r\n';

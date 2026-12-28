@@ -1,5 +1,6 @@
 /** Controlled side. Runs in a hidden Electron window: owns capture, authentication and every peer connection. */
 import { AuthError, authenticateHost, Lockout } from '../../shared/auth.ts';
+import type { DeviceInfo } from '../../shared/account.ts';
 import type { AuthKind, HostAuth, HostAuthPolicy } from '../../shared/auth.ts';
 import { b64, random, unb64 } from '../../shared/bytes.ts';
 import type { DeskHost, HostConfig, HostSessionInfo } from '../../shared/desk.ts';
@@ -91,9 +92,11 @@ export class HostEngine {
       // Only a new permanent password clears the lockout. The temporary one is rotated *because of* failed guesses;
       // resetting on that would hand an attacker unlimited tries at the permanent password.
       if (c.secrets.perm !== this.cfg.secrets.perm) this.#lock.reset();
+      const renamed = c.settings.deviceName !== this.cfg.settings.deviceName;
       this.cfg = c;
       for (const s of this.#sessions.values()) { if (s.pub && lostTrust.includes(s.pub)) s.end('已取消信任'); else s.syncPerms(); }
       this.#sync();
+      if (renamed && this.#sig?.ready) this.#sig.call('rename', { name: c.settings.deviceName }).catch(() => {});
     });
     this.desk.on('kick', (sid) => { for (const s of [...this.#sessions.values()]) if (sid === '*' || s.sid === sid) s.end('对方已断开连接'); });
     this.desk.on('displays', (d) => { this.displays = d; for (const s of this.#sessions.values()) s.displaysChanged(); });
@@ -106,26 +109,37 @@ export class HostEngine {
   }
 
   #sync(): void {
-    const s = this.cfg.settings, key = !s.allowRemote ? 'off' : !s.server ? 'no-server' : `${s.server}|${s.accessKey}`;
+    const s = this.cfg.settings, key = !s.allowRemote ? 'off' : !s.server ? 'no-server' : !s.token ? 'need-login' : `${s.server}|${s.token}`;
     if (key === this.#sigKey) return;
     this.#sigKey = key;
     this.#sig?.stop();
     this.#sig = null;
     this.id = '';
-    if (!s.allowRemote) { for (const x of [...this.#sessions.values()]) x.end('对方已关闭远程访问'); this.desk.status('off', ''); return; }
+    if (!s.allowRemote) { this.#endAll('对方已关闭远程访问'); this.desk.status('off', ''); return; }
     if (!s.server) { this.desk.status('no-server', ''); return; }
+    if (!s.token) { this.#endAll('对方已退出登录'); this.desk.status('need-login', ''); return; }
     const sig = new Signaling({
-      server: s.server, key: s.accessKey, identity: this.#identity,
+      server: s.server, auth: { token: s.token }, identity: this.#identity,
       onState: (st, id) => {
         if (sig !== this.#sig) return;
         if (id) this.id = id;
-        this.desk.status(st === 'ready' ? 'online' : st === 'need-key' || st === 'replaced' ? st : st === 'stopped' ? 'error' : 'connecting', this.id);
+        if (st === 'ready') sig.call('devices', {}).then((l) => this.#known(l), () => {});
+        if (st === 'need-login' || st === 'disabled') this.#endAll('对方的账号已停用或退出登录');
+        this.desk.status(st === 'ready' ? 'online' : st === 'need-login' || st === 'disabled' || st === 'replaced' ? st : st === 'stopped' ? 'error' : 'connecting', this.id);
       },
       onIncoming: (p) => { void this.#incoming(p); },
+      onDevices: (l) => this.#known(l),
     });
     this.#sig = sig;
     sig.start();
   }
+
+  /** A direct connection does not pass the server, so a device removed from the account has to be cut off here. */
+  #known(list: DeviceInfo[]): void {
+    const ids = new Set(list.map((d) => d.id));
+    for (const s of [...this.#sessions.values()]) if (s.device && !ids.has(s.device)) s.end('该设备已从账号中移除');
+  }
+  #endAll(reason: string): void { for (const s of [...this.#sessions.values()]) s.end(reason); }
 
   #policy(): HostAuthPolicy {
     const secret = (s: string | null) => (s ? unb64(s, 32) : null);
@@ -171,7 +185,7 @@ export class HostEngine {
     const s = new HostSession(this, p, auth, fast?.kind ?? auth.kind);
     this.#sessions.set(s.sid, s);
     this.publish();
-    this.desk.log({ event: 'connect', name, ip: p.ip, detail: { temp: '临时密码', perm: '永久密码', trust: '受信任设备', resume: '断线重连' }[auth.kind] });
+    this.desk.log({ event: 'connect', name, ip: p.ip, detail: { temp: '临时密码', perm: '永久密码', trust: '受信任设备', resume: '断线重连' }[auth.kind] + (p.guest ? '（扫码协助）' : '') });
     try { await s.run(); } catch (e) { console.error(e); s.end('连接失败'); }
   }
 
@@ -191,7 +205,7 @@ export class HostEngine {
 }
 
 class HostSession {
-  sid: string; kind: AuthKind; pub?: string; rid = b64(random(12));
+  sid: string; kind: AuthKind; pub?: string; device?: string; rid = b64(random(12));
   live = false;
   perms: Permissions;
   display: string;
@@ -207,7 +221,7 @@ class HostSession {
 
   constructor(e: HostEngine, p: Pipe, auth: HostAuth, kind: AuthKind) {
     this.#e = e; this.#p = p; this.#ch = auth.channel;
-    this.sid = p.sid; this.kind = kind; this.pub = auth.peer.pub;
+    this.sid = p.sid; this.kind = kind; this.pub = auth.peer.pub; this.device = p.device;
     this.perms = { ...e.cfg.settings.perms };
     this.display = (e.displays.find((d) => d.primary) ?? e.displays[0])?.id ?? '';
     this.summary = { sid: p.sid, name: auth.peer.name, os: auth.peer.os, ip: p.ip, since: Date.now(), kind };
@@ -398,6 +412,7 @@ class HostSession {
   /** The permanent password already grants lasting access; a temporary one must not silently become permanent. */
   async #trust(pub: string): Promise<void> {
     if (this.#asking) return;
+    if (this.#p.guest) { this.send({ t: 'trust-denied' }); return; } // could not come back without a new code anyway
     try { unb64(pub, 65); } catch { return; }
     this.#asking = true;
     const { name, os } = this.summary;
@@ -419,7 +434,7 @@ class HostSession {
     this.#stopFiles();
     this.#track?.stop(); this.#sound?.stop();
     if (this.#held) this.#e.capture.release(this.#held);
-    setTimeout(() => this.#p.close(), 300);
+    setTimeout(() => this.#p.close(graceful), 300);
     const pc = this.#pc;
     if (pc) { pc.onconnectionstatechange = null; setTimeout(() => pc.close(), 250); } // let the goodbye through
     this.#e.ended(this, graceful);

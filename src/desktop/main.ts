@@ -3,10 +3,11 @@ import {
 } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import { spawn } from 'node:child_process';
-import { X509Certificate } from 'node:crypto';
+import { randomBytes, X509Certificate } from 'node:crypto';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import tls from 'node:tls';
+import { passwordProblem } from '../shared/account.ts';
 import { generatePassword, stretchPassword } from '../shared/auth.ts';
 import { b64 } from '../shared/bytes.ts';
 import type { AppState, Desk, HostConfig, HostLink, HostSessionInfo, Settings, ViewerLaunch } from '../shared/desk.ts';
@@ -78,11 +79,11 @@ function createHost(): void {
   });
 }
 
-function openViewer(id: string, password?: string): void {
+function openViewer(id: string, password?: string, ticket?: string): void {
   const s = store.data.settings;
   const { width, height } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
   const w = createWindow('viewer', 'index.html', { width: Math.min(1440, Math.round(width * 0.85)), height: Math.min(900, Math.round(height * 0.85)), minWidth: 480, minHeight: 320, title: `${formatId(id)} - ${APP_NAME}` });
-  launches.set(w.webContents.id, { id, password, server: s.server, accessKey: s.accessKey, name: s.deviceName, forceRelay: s.forceRelay });
+  launches.set(w.webContents.id, { id, password, server: s.server, auth: ticket ? { ticket, guest: randomBytes(18).toString('base64url') } : { token: s.token }, name: s.deviceName, forceRelay: s.forceRelay });
   w.once('ready-to-show', () => w.show());
 }
 
@@ -177,8 +178,21 @@ function probeCert(u: URL): Promise<{ trusted: boolean; fp: string }> {
   });
 }
 
-async function setServer(raw: string, key: string): Promise<string | null> {
-  raw = String(raw).trim(); key = String(key ?? '').trim();
+/** A login is only valid on the server that issued it. */
+function useServer(server: string): void {
+  const s = store.data.settings;
+  if (server !== s.server) { store.data.id = ''; store.data.settings = { ...s, server, token: '', user: '' }; }
+  store.save();
+}
+function setLogin(token: string, user: string): void {
+  store.data.settings = { ...store.data.settings, token: String(token).slice(0, 200), user: safeLabel(user) };
+  if (!token) store.data.settings.user = '';
+  store.save();
+  pushHost(); push();
+}
+
+async function setServer(raw: string): Promise<string | null> {
+  raw = String(raw).trim();
   let server = '';
   if (raw) {
     let u: URL;
@@ -201,17 +215,14 @@ async function setServer(raw: string, key: string): Promise<string | null> {
         store.data.pins[u.hostname] = c.fp;
         if (rejectedCerts.get(u.hostname) === c.fp) {
           // Chromium caches the earlier rejection for this certificate until restart.
-          store.data.settings = { ...store.data.settings, server, accessKey: key };
-          store.save();
+          useServer(server);
           quitting = true; app.relaunch(); app.quit();
           return null;
         }
       }
     }
   }
-  if (server !== store.data.settings.server) store.data.id = '';
-  store.data.settings = { ...store.data.settings, server, accessKey: key };
-  store.save();
+  useServer(server);
   pushHost(); push();
   return null;
 }
@@ -242,6 +253,7 @@ function wireIpc(): void {
   handle('host', 'host:ready', () => hostConfig());
   listen('host', 'host:status', (_e, l: HostLink, id: string) => {
     link = l;
+    if (l === 'need-login' && store.data.settings.token) { setLogin('', ''); return; } // removed or signed out elsewhere
     if (l === 'online' && ID_RE.test(id) && id !== store.data.id) { store.data.id = id; store.save(); void rotateTemp(); }
     else if (l === 'online' && !tempHash) void rotateTemp();
     push();
@@ -272,12 +284,13 @@ function wireIpc(): void {
 
   handle('app', 'app:state', () => appState());
   handle('app', 'app:update', (_e, s: Partial<Settings>) => update(s));
-  handle('app', 'app:set-server', (_e, u: string, k: string) => setServer(u, k));
+  handle('app', 'app:set-server', (_e, u: string) => setServer(u));
+  handle('app', 'app:set-login', (_e, t: string, u: string) => setLogin(t, u));
   handle('app', 'app:set-permanent', async (_e, p: string | null) => {
     if (p === null) store.data.perm = null;
     else {
-      if (typeof p !== 'string' || p.replace(/\s/g, '').length < 8) return '永久密码至少 8 位';
-      if (/^\d+$/.test(p.replace(/\s/g, '')) || new Set(p).size < 4) return '密码过于简单，请混合使用字母和数字';
+      const bad = passwordProblem(p, '永久密码');
+      if (bad) return bad;
       if (!store.data.id) return '请先连接服务器获取设备码';
       store.data.perm = { id: store.data.id, hash: b64(await stretchPassword(p, store.data.id)) };
       // Whoever was trusted under the old password has to earn it again.
@@ -290,7 +303,7 @@ function wireIpc(): void {
   listen('app', 'app:kick', (_e, sid: string) => host?.webContents.send('host:kick', String(sid)));
   listen('app', 'app:untrust', (_e, p: string) => { store.data.trusted = store.data.trusted.filter((t) => t.pub !== p); store.save(); pushHost(); push(); });
   handle('app', 'app:logs', () => store.logs());
-  listen('app', 'app:open-viewer', (_e, id: string, p?: string) => { const n = normalizeId(String(id)); if (ID_RE.test(n)) openViewer(n, p ? String(p) : undefined); });
+  listen('app', 'app:open-viewer', (_e, id: string, p?: string, t?: string) => { const n = normalizeId(String(id)); if (ID_RE.test(n)) openViewer(n, p ? String(p) : undefined, t ? String(t) : undefined); });
   listen('app', 'app:elevate', () => {
     if (process.platform !== 'win32' || !app.isPackaged) return;
     app.releaseSingleInstanceLock();

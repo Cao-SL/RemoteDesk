@@ -1,6 +1,7 @@
 /** Controlling side: one instance per remote computer. Shared by the desktop app, browsers and phones. */
 import { AuthError, authenticateViewer } from '../../shared/auth.ts';
 import type { AuthFailure, AuthKind, Credential, ViewerAuth } from '../../shared/auth.ts';
+import type { Auth } from '../../shared/account.ts';
 import { unb64 } from '../../shared/bytes.ts';
 import { MAX_CLIP } from '../../shared/protocol.ts';
 import type { HostInfo, InputMsg, Quality, ServerError, Shortcut, Signal, ToHost, ToViewer } from '../../shared/protocol.ts';
@@ -12,7 +13,7 @@ import { SignalError, Signaling } from './signaling.ts';
 import type { Pipe } from './signaling.ts';
 
 export type Phase = 'connecting' | 'auth' | 'waiting' | 'linking' | 'connected' | 'reconnecting' | 'failed' | 'ended';
-export type FailCode = AuthFailure | ServerError | 'offline' | 'denied' | 'unreachable' | 'ended' | 'need-password';
+export type FailCode = AuthFailure | ServerError | 'offline' | 'denied' | 'unreachable' | 'ended' | 'need-password' | 'quota';
 
 export interface Stats {
   rtt: number; fps: number; kbps: number; loss: number; width: number; height: number; codec: string;
@@ -20,7 +21,7 @@ export interface Stats {
 }
 
 export interface ViewerOptions {
-  server: string; accessKey?: string; id: string; name: string; os: string; forceRelay?: boolean;
+  server: string; auth: Auth; id: string; name: string; os: string; forceRelay?: boolean;
   password?: string;
   /** Pinned host key from an earlier "trust this device". */
   hostPub?: string;
@@ -75,6 +76,7 @@ export class ViewerSession {
 
   #failed(e: unknown): void {
     if (this.#closed) return;
+    const quota = this.#pipe?.quota;
     this.#teardown();
     this.#everLive = false;
     if (e instanceof AuthError) {
@@ -83,7 +85,7 @@ export class ViewerSession {
     } else if (e instanceof SignalError) this.#set('failed', e.code, e.retryAfter);
     else if (e instanceof Denied) this.#set('failed', 'denied');
     else if (e instanceof Ended) this.#set('ended', 'ended', undefined, e.message);
-    else this.#set('failed', 'unreachable');
+    else this.#set('failed', quota ? 'quota' : 'unreachable');
   }
 
   async #credential(): Promise<Credential> {
@@ -97,7 +99,7 @@ export class ViewerSession {
     this.#teardown();
     const gen = ++this.#gen;
     const live = () => { if (gen !== this.#gen || this.#closed) throw new Error('superseded'); };
-    const sig = new Signaling({ server: this.#o.server, key: this.#o.accessKey, onState: () => {} });
+    const sig = new Signaling({ server: this.#o.server, auth: this.#o.auth });
     this.#sig = sig;
     sig.start();
     await sig.whenReady(15_000); live();
@@ -216,7 +218,7 @@ export class ViewerSession {
         try { await this.#attempt(); return; }
         catch (e) {
           if (this.#closed) return;
-          if (e instanceof Ended || e instanceof Denied) { this.#failed(e); return; }
+          if (e instanceof Ended || e instanceof Denied || (e instanceof SignalError && ['login', 'disabled', 'ticket', 'version'].includes(e.code))) { this.#failed(e); return; }
           if (e instanceof AuthError && (e.code === 'not-trusted' || e.code === 'host-unverified')) {
             this.#resume = null;
             // The token is gone (host restarted or ended the session): log in again with what we still have.

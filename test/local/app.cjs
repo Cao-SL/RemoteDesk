@@ -1,9 +1,10 @@
-// Boots the real desktop app with an empty profile and NO server configured, then checks everything that is local. No network.
+// Boots the real desktop app with an empty profile and a pretend server inside its pages, then checks everything that is local. No network.
 const { app, BrowserWindow, session } = require('electron');
 const path = require('path'), os = require('os'), fs = require('fs');
 const root = path.join(__dirname, '../..'), shots = path.join(root, 'dist/test/shots'), profile = fs.mkdtempSync(path.join(os.tmpdir(), 'suidesk-app-'));
 fs.mkdirSync(shots, { recursive: true });
-process.env.SUIDESK_PROFILE = profile; delete process.env.SUIDESK_SERVER;
+process.env.SUIDESK_PROFILE = profile; process.env.SUIDESK_SERVER = 'https://stub.invalid';
+const stub = fs.readFileSync(path.join(__dirname, 'stub-server.js'), 'utf8');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0; const net = [];
 const check = (name, ok, extra = '') => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${extra}`); };
@@ -21,7 +22,7 @@ app.whenReady().then(async () => {
   const shot = async (w, n) => { await sleep(350); fs.writeFileSync(path.join(shots, n + '.png'), (await w.webContents.capturePage()).toPNG()); };
 
   const st = await J(home, 'desk.app.state()');
-  check('state', st.link === 'no-server' && /^[a-z2-9]{8}$/.test(st.tempPassword) && !st.id, `${st.link}`);
+  check('state', st.link === 'need-login' && st.settings.server === 'https://stub.invalid' && /^[a-z2-9]{8}$/.test(st.tempPassword) && !st.id, `${st.link}`);
   check('each window only gets its own bridge', await J(home, '!desk.host && !desk.viewer && typeof require === "undefined"') && await J(host, '!!desk.host && !desk.app'));
   check('external navigation blocked', await J(home, 'new Promise(r=>{location.href="https://example.invalid/";setTimeout(()=>r(location.origin==="app://suidesk"),500)})'));
   check('protocol handler blocks traversal', await J(home, 'fetch("app://suidesk/..%2f..%2fpackage.json").then(r=>!r.ok,()=>true)'));
@@ -57,7 +58,23 @@ app.whenReady().then(async () => {
   check('settings are filtered', s2.confirm === true && s2.deviceName === '会议室电脑' && s2.perms.files === false && !('evil' in s2.perms) && !('bogus' in s2));
   check('permanent password needs an ID first', /设备码/.test(await J(home, 'desk.app.setPermanent("goodpass123")')));
   check('weak passwords refused', !!(await J(home, 'desk.app.setPermanent("12345678")')) && !!(await J(home, 'desk.app.setPermanent("abc")')));
-  check('plain http servers refused', /https/.test(await J(home, 'desk.app.setServer("http://remote.example.com","")')));
+  check('plain http servers refused', /https/.test(await J(home, 'desk.app.setServer("http://remote.example.com")')));
+
+  // signing in
+  await shot(home, 'login');
+  await J(host, stub + ';0'); await J(home, stub + ';0');
+  const fill = (w, v) => J(w, `(()=>{ for (const [n,x] of Object.entries(${JSON.stringify(v)})) { const i=document.querySelector('[name='+n+']'); i.value=x; i.dispatchEvent(new Event('input',{bubbles:true})); } })()`);
+  const click = (w, t) => J(w, `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(t)}).click()`);
+  await fill(home, { username: 'admin', password: 'wrong one' }); await sleep(100); await click(home, '登录'); await sleep(500);
+  check('wrong account password is reported', /用户名或密码不正确/.test(await J(home, 'document.body.innerText')) && !(await J(home, 'desk.app.state()')).settings.token);
+  await fill(home, { password: 'goodpass12' }); await sleep(100); await click(home, '登录'); await sleep(2500);
+  const s3 = await J(home, 'desk.app.state()');
+  check('signed in and online', s3.link === 'online' && s3.id === '123456789' && s3.settings.user === 'admin', s3.link);
+  check('own computers are listed, this one is not', await J(home, '(t=>t.includes("办公室台式机")&&t.includes("MacBook")&&!document.querySelector(".list").innerText.includes("会议室电脑"))(document.body.innerText)'));
+  check('the login tells the server only what it needs', await J(home, 'JSON.stringify(CALLS.find(c=>c[0]==="login")[1].device)') === '{"name":"会议室电脑","os":"win32","kind":"desktop"}');
+  await J(home, 'navigator.clipboard.writeText=async t=>{window.copied=t};0'); await click(home, '扫码协助'); await sleep(500); await shot(home, 'assist'); await click(home, '复制协助链接'); await sleep(100);
+  const pw = (await J(home, 'desk.app.state()')).tempPassword, copied = await J(home, 'window.copied');
+  check('assistance link', copied === `https://stub.invalid/#a=123456789.${'T'.repeat(24)}.${pw}`); await click(home, '关闭');
 
   // the banner the person at the machine sees
   await J(host, `desk.host.sessions([{sid:'x',name:'小林的 iPhone',os:'iPhone',ip:'203.0.113.9',since:Date.now(),kind:'temp'}])`); await sleep(1200);
@@ -73,7 +90,11 @@ app.whenReady().then(async () => {
   for (const [i, n] of [[1, 'security'], [2, 'logs'], [3, 'settings']]) { await J(home, `document.querySelectorAll('nav button')[${i}].click()`); await shot(home, n); }
   const over = await J(home, 'document.documentElement.scrollWidth > innerWidth'); check('no horizontal overflow', !over);
   check('no network requests', net.length === 0, net.join());
+  const text = fs.readFileSync(path.join(profile, 'config.json'), 'utf8');
+  check('login token is encrypted on disk', !text.includes('stub-token') && JSON.parse(text).settings.token.startsWith('enc:'));
+  await J(home, 'window.confirm=()=>true;0'); await click(home, '退出登录'); await sleep(700);
+  check('signing out takes this computer offline', await J(home, '!!document.querySelector("[name=password]")') && (await J(home, 'desk.app.state()')).link === 'need-login');
   const cfg = fs.readFileSync(path.join(profile, 'config.json'), 'utf8');
-  check('temp password never hits the disk', !cfg.includes(st.tempPassword));
+  check('temp password never hits the disk', ![st.tempPassword, pw].some((p) => cfg.includes(p) || text.includes(p)));
   console.log(failed ? `${failed} FAILED` : 'ALL PASSED'); app.exit(failed ? 1 : 0);
 }).catch((e) => { console.error('ABORT', e); app.exit(2); });

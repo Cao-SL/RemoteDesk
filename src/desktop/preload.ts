@@ -23,9 +23,9 @@ if (role === 'host') desk.host = {
   },
 };
 if (role === 'app') desk.app = {
-  state: () => call('app:state'), onState: (fn) => on('app:state', fn), update: (s) => call('app:update', s), setServer: (u, k) => call('app:set-server', u, k),
+  state: () => call('app:state'), onState: (fn) => on('app:state', fn), update: (s) => call('app:update', s), setServer: (u) => call('app:set-server', u), setLogin: (t, u) => call('app:set-login', t, u),
   setPermanent: (p) => call('app:set-permanent', p), rotate: () => tell('app:rotate'), kick: (s) => tell('app:kick', s), untrust: (p) => tell('app:untrust', p),
-  logs: () => call('app:logs'), openViewer: (id, p) => tell('app:open-viewer', id, p), relaunchElevated: () => tell('app:elevate'),
+  logs: () => call('app:logs'), openViewer: (id, p, t) => tell('app:open-viewer', id, p, t), relaunchElevated: () => tell('app:elevate'),
 };
 if (role === 'viewer') desk.viewer = {
   launch: () => call('viewer:launch'), setTitle: (t) => tell('viewer:title', t), readClipboard: () => call('viewer:read-clipboard'),

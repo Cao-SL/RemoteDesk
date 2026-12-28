@@ -16,6 +16,10 @@ export interface TurnOptions {
   allowPrivatePeers: boolean; maxAllocations: number; maxPerUser: number;
   /** Per allocation and direction, in Mbit/s. */
   maxMbps: number;
+  /** Called about every ten seconds with what each account relayed since the last call. */
+  onUsage?(account: string, bytes: number): void;
+  /** Asked for every new allocation: credentials outlive a decision to stop an account. */
+  mayRelay?(account: string): boolean;
   log(msg: string): void;
 }
 
@@ -28,7 +32,7 @@ export function turnCredentials(secret: string, label: string, ttlSec: number): 
 interface Transport { key: string; ip: string; port: number; send(b: Buffer): void; stream: boolean }
 
 interface Allocation {
-  client: Transport; user: string; key: Buffer; relayPort: number; sock: dgram.Socket;
+  client: Transport; user: string; account: string; key: Buffer; relayPort: number; sock: dgram.Socket;
   expires: number; tid: Buffer;
   permissions: Map<string, number>;
   channels: Map<number, { peer: Address; expires: number }>;
@@ -53,6 +57,8 @@ export class TurnServer {
   #allocs = new Map<string, Allocation>();
   #byPort = new Map<number, Allocation>();
   #perUser = new Map<string, number>();
+  #perAccount = new Map<string, number>();
+  #used = new Map<string, number>();
   #nonceKey = randomBytes(32);
   #limit = new RateLimiter(300, 10);
   #udp: dgram.Socket[] = [];
@@ -77,6 +83,11 @@ export class TurnServer {
   setTlsContext(ctx: tls.SecureContextOptions): void {
     for (const s of this.#tcp) if (s instanceof tls.Server) s.setSecureContext(ctx);
   }
+
+  /** Ends everything an account is relaying. New credentials are the caller's business. */
+  stopAccount(account: string): void { for (const a of [...this.#allocs.values()]) if (a.account === account) this.#free(a); }
+
+  #count(a: Allocation, bytes: number): void { if (a.account) this.#used.set(a.account, (this.#used.get(a.account) ?? 0) + bytes); }
 
   get stats() { return { allocations: this.#allocs.size }; }
 
@@ -205,19 +216,22 @@ export class TurnServer {
     const fam = get(m, Attr.RequestedAddressFamily);
     if (fam && fam[0] !== 1) return this.#error(m, t, 440, 'Address Family not Supported', key);
     const used = this.#perUser.get(user) ?? 0;
-    if (used >= this.#o.maxPerUser) return this.#error(m, t, 486, 'Allocation Quota Reached', key);
+    const account = accountOf(user), held = this.#perAccount.get(account) ?? 0;
+    if (this.#o.mayRelay && !this.#o.mayRelay(account)) return this.#error(m, t, 403, 'Forbidden', key);
+    if (used >= this.#o.maxPerUser || (account && held >= this.#o.maxPerUser * 4)) return this.#error(m, t, 486, 'Allocation Quota Reached', key);
     if (this.#allocs.size >= this.#o.maxAllocations) return this.#error(m, t, 508, 'Insufficient Capacity', key);
 
     const tid = Buffer.from(m.tid);
     const sock = dgram.createSocket({ type: 'udp4', recvBufferSize: 1 << 20, sendBufferSize: 1 << 20 });
     const a: Allocation = {
-      client: t, user, key, relayPort: 0, sock, tid, expires: Date.now() + lifetime(m) * 1000,
+      client: t, user, account, key, relayPort: 0, sock, tid, expires: Date.now() + lifetime(m) * 1000,
       permissions: new Map(), channels: new Map(), byPeer: new Map(),
       up: new Bucket(this.#o.maxMbps), down: new Bucket(this.#o.maxMbps),
     };
     // Reserve synchronously, so retransmits arriving during bind() do not allocate twice.
     this.#allocs.set(t.key, a);
     this.#perUser.set(user, used + 1);
+    this.#perAccount.set(account, held + 1);
     const port = await this.#bindRelay(sock);
     if (!port) { this.#free(a); return this.#error(m, t, 508, 'Insufficient Capacity', key); }
     if (this.#allocs.get(t.key) !== a) { try { sock.close(); } catch {} return; }
@@ -305,11 +319,13 @@ export class TurnServer {
       if (b) this.#toClient(b, { ip: this.#o.externalIp, port: a.relayPort }, data);
       return;
     }
+    this.#count(a, data.length);
     a.sock.send(data, peer.port, peer.ip, () => {});
   }
 
   #toClient(a: Allocation, from: Address, data: Buffer): void {
     if (!this.#permitted(a, from.ip) || !a.down.take(data.length)) return;
+    this.#count(a, data.length);
     const ch = a.byPeer.get(`${from.ip}:${from.port}`);
     if (ch !== undefined && a.channels.get(ch)!.expires > Date.now()) {
       const pad = a.client.stream ? (4 - (data.length % 4)) % 4 : 0;
@@ -328,11 +344,15 @@ export class TurnServer {
     if (a.relayPort) this.#byPort.delete(a.relayPort);
     const n = (this.#perUser.get(a.user) ?? 1) - 1;
     n > 0 ? this.#perUser.set(a.user, n) : this.#perUser.delete(a.user);
+    const k = (this.#perAccount.get(a.account) ?? 1) - 1;
+    k > 0 ? this.#perAccount.set(a.account, k) : this.#perAccount.delete(a.account);
     try { a.sock.close(); } catch {}
   }
 
   #sweep(): void {
-    const now = Date.now();
+    const now = Date.now(), used = [...this.#used];
+    this.#used.clear();
+    for (const [account, bytes] of used) this.#o.onUsage?.(account, bytes);
     for (const a of [...this.#allocs.values()]) {
       if (a.expires < now) { this.#free(a); continue; }
       for (const [ip, exp] of a.permissions) if (exp < now) a.permissions.delete(ip);
@@ -340,6 +360,9 @@ export class TurnServer {
     }
   }
 }
+
+/** Usernames are `<expiry>:<account>.<session>`; anything else belongs to no account. */
+function accountOf(user: string): string { return /^\d+:([0-9a-f]+)\./.exec(user)?.[1] ?? ''; }
 
 function lifetime(m: StunMessage): number {
   const v = get(m, Attr.Lifetime);

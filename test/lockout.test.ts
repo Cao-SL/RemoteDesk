@@ -14,7 +14,7 @@ test('five wrong guesses lock the host even though the temporary password rotate
   const perm = b64(await stretchPassword('the real one 42', ID));
   let temp = b64(await stretchPassword('temp2345', ID)), rotations = 0;
   const on: Record<string, (v: any) => void> = {};
-  const settings = { server: '', accessKey: '', allowRemote: true, tempPassword: true, confirm: false, perms: {} };
+  const settings = { server: '', token: 'stub', user: '', allowRemote: true, tempPassword: true, confirm: false, perms: {} };
   const cfg = () => ({ settings, secrets: { temp, perm }, trusted: [] });
   const desk: any = {
     ready: async () => cfg(), displays: async () => [], on: (k: string, f: any) => { on[k] = f; }, status() {}, log() {}, sessions() {},
@@ -29,7 +29,7 @@ test('five wrong guesses lock the host even though the temporary password rotate
   const sock = (globalThis as any).sock, feed = (m: any) => sock.onmessage({ data: JSON.stringify(m) });
   const boxes = new Map<string, (d: string) => void>();
   sock.out = (m: any) => { if (m.t === 'register') feed({ t: 'registered', id: ID }); if (m.t === 'relay') boxes.get(m.sid)?.(m.d); };
-  feed({ t: 'challenge', nonce: 'n', keyRequired: false }); feed({ t: 'ready' });
+  feed({ t: 'challenge', v: 2, nonce: 'n' }); feed({ t: 'ready' });
   await new Promise((r) => setTimeout(r, 50));
   const guess = async (sid: string, password: string) => {
     const q: string[] = []; let w: ((s: string) => void) | null = null;

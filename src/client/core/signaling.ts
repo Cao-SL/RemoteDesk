@@ -1,5 +1,6 @@
 import { PROTOCOL } from '../../shared/protocol.ts';
 import type { ClientMsg, IceServer, ServerError, ServerMsg } from '../../shared/protocol.ts';
+import type { Auth, DeviceInfo, Me, Op, Ops } from '../../shared/account.ts';
 import { lv } from '../../shared/bytes.ts';
 import type { Identity } from '../../shared/identity.ts';
 
@@ -11,14 +12,19 @@ export function wsUrl(server: string): string {
 /** One relayed session as seen by a client: an ordered queue of opaque strings plus ICE servers. */
 export class Pipe {
   sid: string; ip: string;
+  /** The other side is a helper with a one-time ticket, not a device of this account. */
+  guest: boolean;
+  device?: string;
   closed = false;
+  /** No relay available: the account used up its monthly traffic. */
+  quota = false;
   #sig: Signaling; #q: string[] = [];
   #wait: { res: (s: string) => void; rej: (e: Error) => void } | null = null;
   #onMsg: ((s: string) => void) | null = null;
   #onClose: (() => void) | null = null;
   #ice: IceServer[] | null = null; #iceWait: ((s: IceServer[]) => void)[] = [];
 
-  constructor(sig: Signaling, sid: string, ip = '') { this.#sig = sig; this.sid = sid; this.ip = ip; }
+  constructor(sig: Signaling, sid: string, ip = '', guest = false) { this.#sig = sig; this.sid = sid; this.ip = ip; this.guest = guest; }
 
   send = (d: string): void => { if (!this.closed) this.#sig.send({ t: 'relay', sid: this.sid, d }); };
   recv = (): Promise<string> => {
@@ -41,9 +47,9 @@ export class Pipe {
     this.#sig.send({ t: 'ice', sid: this.sid });
     return Promise.race([this.iceServers(), new Promise<IceServer[]>((r) => setTimeout(() => { this.#ice ??= old; r(old); }, 3000))]);
   }
-  close(): void {
+  close(final = false): void {
     if (this.closed) return;
-    this.#sig.send({ t: 'close', sid: this.sid });
+    this.#sig.send({ t: 'close', sid: this.sid, final: final || undefined });
     this._closed();
   }
 
@@ -52,7 +58,7 @@ export class Pipe {
     if (this.#wait) { const w = this.#wait; this.#wait = null; return w.res(d); }
     if (this.#q.length < 256) this.#q.push(d);
   }
-  _ice(s: IceServer[]): void { this.#ice = s; for (const w of this.#iceWait.splice(0)) w(s); }
+  _ice(s: IceServer[], quota = false): void { this.quota = quota; this.#ice = s; for (const w of this.#iceWait.splice(0)) w(s); }
   _closed(): void {
     if (this.closed) return;
     this.closed = true;
@@ -63,14 +69,18 @@ export class Pipe {
   }
 }
 
-export type SigState = 'connecting' | 'ready' | 'need-key' | 'offline' | 'replaced' | 'stopped';
+export type SigState = 'connecting' | 'ready' | 'need-login' | 'disabled' | 'offline' | 'replaced' | 'stopped';
 
 export interface SignalingOptions {
-  server: string; key?: string;
+  server: string;
+  /** Leave out to only call `login` or `claim`. */
+  auth?: Auth;
   /** Present on the controlled side: registers this device and keeps it reachable. */
   identity?: Identity;
-  onState(s: SigState, id?: string): void;
+  onState?(s: SigState, id?: string): void;
   onIncoming?(p: Pipe): void;
+  onMe?(me: Me): void;
+  onDevices?(l: DeviceInfo[]): void;
 }
 
 export class SignalError extends Error {
@@ -86,6 +96,7 @@ export class Signaling {
   #retry?: ReturnType<typeof setTimeout>; #beat?: ReturnType<typeof setInterval>;
   #pending: { res: (p: Pipe) => void; rej: (e: SignalError) => void } | null = null;
   #waitReady: { res: () => void; rej: (e: SignalError) => void }[] = [];
+  #calls = new Map<number, { res: (d: any) => void; rej: (e: SignalError) => void }>(); #callN = 0;
 
   constructor(o: SignalingOptions) { this.#o = o; }
 
@@ -94,7 +105,7 @@ export class Signaling {
   start(): void {
     if (this.#stopped || this.#ws) return;
     clearTimeout(this.#retry);
-    this.#o.onState('connecting');
+    this.#o.onState?.('connecting');
     let ws: WebSocket;
     try { ws = new WebSocket(wsUrl(this.#o.server)); } catch { this.#lost(); return; }
     this.#ws = ws;
@@ -114,7 +125,7 @@ export class Signaling {
     this.#stopped = true;
     clearTimeout(this.#retry);
     this.#drop();
-    this.#o.onState('stopped');
+    this.#o.onState?.('stopped');
   }
 
   send(m: ClientMsg): void { if (this.#ws?.readyState === WebSocket.OPEN) this.#ws.send(JSON.stringify(m)); }
@@ -133,18 +144,29 @@ export class Signaling {
     return new Promise((res, rej) => { this.#pending = { res, rej }; this.send({ t: 'connect', target }); });
   }
 
+  call<K extends Op>(op: K, a: Ops[K]['in']): Promise<Ops[K]['out']> {
+    if (!this.#ready) return Promise.reject(new SignalError('offline'));
+    return new Promise((res, rej) => {
+      const n = ++this.#callN, t = setTimeout(() => { this.#calls.delete(n); rej(new SignalError('offline')); }, 20_000);
+      this.#calls.set(n, { res: (d) => { clearTimeout(t); res(d); }, rej: (e) => { clearTimeout(t); rej(e); } });
+      this.send({ t: 'call', n, op, a });
+    });
+  }
+
   _drop(sid: string): void { this.#pipes.delete(sid); }
 
-  #drop(): void { const ws = this.#ws; if (!ws) return; ws.onclose = null; ws.close(); this.#lost(); }
+  #drop(state?: SigState, wait?: number): void { const ws = this.#ws; if (!ws) return; ws.onclose = null; ws.close(); this.#lost(state, wait); }
 
-  #lost(): void {
+  #lost(state: SigState = 'offline', wait = 0): void {
     this.#ws = null; this.#ready = false;
     clearInterval(this.#beat);
     this.#pending?.rej(new SignalError('offline')); this.#pending = null;
+    for (const c of this.#calls.values()) c.rej(new SignalError('offline'));
+    this.#calls.clear();
     for (const p of [...this.#pipes.values()]) p._closed();
     if (this.#stopped) return;
-    this.#o.onState('offline');
-    const delay = Math.min(30_000, 1000 * 2 ** this.#tries++) * (0.7 + Math.random() * 0.6);
+    this.#o.onState?.(state);
+    const delay = wait || Math.min(30_000, 1000 * 2 ** this.#tries++) * (0.7 + Math.random() * 0.6);
     this.#retry = setTimeout(() => this.start(), delay);
   }
 
@@ -152,12 +174,12 @@ export class Signaling {
     this.#stopped = true;
     for (const w of this.#waitReady.splice(0)) w.rej(e);
     this.#drop();
-    this.#o.onState(s);
+    this.#o.onState?.(s);
   }
 
   #becomeReady(id?: string): void {
     this.#ready = true; this.#tries = 0;
-    this.#o.onState('ready', id);
+    this.#o.onState?.('ready', id);
     for (const w of this.#waitReady.splice(0)) w.res();
   }
 
@@ -167,16 +189,21 @@ export class Signaling {
     switch (m.t) {
       case 'challenge':
         this.#nonce = m.nonce;
-        if (m.keyRequired && !this.#o.key) return this.#fatal('need-key', new SignalError('access-key'));
-        return this.send({ t: 'hello', v: PROTOCOL, key: this.#o.key || undefined });
+        if (m.v !== PROTOCOL) return this.#fatal('stopped', new SignalError('version'));
+        if (!this.#o.auth) return this.#becomeReady();
+        return this.send({ t: 'hello', v: PROTOCOL, ...this.#o.auth });
       case 'ready': {
+        if (m.me) this.#o.onMe?.(m.me);
         if (!this.#o.identity) return this.#becomeReady();
         const ws = this.#ws, sig = await this.#o.identity.sign(lv('suidesk-register', this.#nonce));
         if (ws === this.#ws) this.send({ t: 'register', pub: this.#o.identity.pub, sig });
         return;
       }
+      case 'result': { const c = this.#calls.get(m.n); this.#calls.delete(m.n); c?.res(m.d); return; }
+      case 'refused': { const c = this.#calls.get(m.n); this.#calls.delete(m.n); c?.rej(new SignalError(m.code, m.retryAfter)); return; }
+      case 'devices': this.#o.onDevices?.(m.list); return;
       case 'registered': return this.#becomeReady(m.id);
-      case 'incoming': { const p = new Pipe(this, m.sid, m.ip); this.#pipes.set(m.sid, p); this.#o.onIncoming?.(p); return; }
+      case 'incoming': { const p = new Pipe(this, m.sid, m.ip, m.guest === true); p.device = m.device; this.#pipes.set(m.sid, p); this.#o.onIncoming?.(p); return; }
       case 'connected': {
         const p = new Pipe(this, m.sid);
         this.#pipes.set(m.sid, p);
@@ -185,12 +212,17 @@ export class Signaling {
         return;
       }
       case 'relay': this.#pipes.get(m.sid)?._push(m.d); return;
-      case 'ice': this.#pipes.get(m.sid)?._ice(m.servers); return;
+      case 'ice': this.#pipes.get(m.sid)?._ice(m.servers, m.quota === true); return;
       case 'closed': this.#pipes.get(m.sid)?._closed(); return;
       case 'error': {
         const e = new SignalError(m.code, m.retryAfter);
-        if (m.code === 'access-key') return this.#fatal('need-key', e);
-        if (m.code === 'version') return this.#fatal('stopped', e);
+        if (m.code === 'login') return this.#fatal('need-login', e);
+        if (m.code === 'disabled') {
+          // May be switched on again, and an unattended computer should then come back by itself.
+          for (const w of this.#waitReady.splice(0)) w.rej(e);
+          return this.#drop('disabled', 60_000 + Math.random() * 30_000);
+        }
+        if (m.code === 'version' || m.code === 'ticket') return this.#fatal('stopped', e);
         if (m.code === 'replaced') return this.#fatal('replaced', e);
         const w = this.#pending; this.#pending = null;
         w?.rej(e);
@@ -199,4 +231,11 @@ export class Signaling {
       }
     }
   }
+}
+
+/** One request on its own connection, for signing in. */
+export async function callOnce<K extends Op>(server: string, op: K, a: Ops[K]['in']): Promise<Ops[K]['out']> {
+  const s = new Signaling({ server });
+  s.start();
+  try { await s.whenReady(12_000); return await s.call(op, a); } finally { s.stop(); }
 }

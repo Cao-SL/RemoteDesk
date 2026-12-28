@@ -1,0 +1,58 @@
+/** Accounts: who may use this server. Being signed in never grants control of a computer; that still takes its password. */
+
+export const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}@._-]{1,39}$/u;
+export const normalizeName = (s: unknown): string => String(s ?? '').normalize('NFKC').trim().toLowerCase();
+
+/** null when acceptable; also used for the permanent device password. */
+export function passwordProblem(p: unknown, what = '密码'): string | null {
+  if (typeof p !== 'string' || p.length > 200 || p.replace(/\s/g, '').length < 8) return `${what}至少 8 位`;
+  if (/^\d+$/.test(p.replace(/\s/g, '')) || new Set(p).size < 4) return '密码过于简单，请混合使用字母和数字';
+  return null;
+}
+
+/** A signed-in device, or a helper holding a one-time ticket for a single computer. */
+export type Auth = { token: string } | { ticket: string; guest: string };
+
+export type DeviceKind = 'desktop' | 'web';
+export interface NewDevice { name: string; os: string; kind: DeviceKind }
+
+export interface Me {
+  name: string; label: string; admin: boolean; device: string;
+  /** Milliseconds since 1970; 0 means never. */
+  expires: number;
+  /** 0 means unlimited. Bytes relayed per calendar month. */
+  quota: number; used: number;
+  maxDevices: number;
+}
+
+export interface DeviceInfo { id: string; name: string; os: string; kind: DeviceKind; code: string; online: boolean; seen: number; self: boolean }
+
+export interface Limits { label: string; expires: number; maxDevices: number; quota: number; disabled: boolean }
+export interface UserInfo extends Limits {
+  id: string; name: string; admin: boolean; used: number; created: number; seen: number;
+  /** False until the owner has opened the invitation and chosen a password. */
+  active: boolean;
+  computers: number; online: number;
+}
+
+/** Requests over the signaling connection. Only `login` and `claim` work before signing in. */
+export interface Ops {
+  login: { in: { user: string; pass: string; device: NewDevice }; out: { token: string; name: string } };
+  /** Opens an invitation (or the administrator's setup link): choose a password and sign in. */
+  claim: { in: { invite: string; pass: string; device: NewDevice }; out: { token: string; name: string; admin: boolean } };
+  logout: { in: {}; out: {} };
+  password: { in: { old: string; pass: string; others: boolean }; out: {} };
+  /** Also subscribes to changes. */
+  devices: { in: {}; out: DeviceInfo[] };
+  removeDevice: { in: { id: string }; out: {} };
+  rename: { in: { name: string }; out: {} };
+  assist: { in: {}; out: { ticket: string; until: number } };
+  users: { in: {}; out: { users: UserInfo[]; online: number; sessions: number } };
+  addUser: { in: { name: string } & Limits; out: { id: string; invite: string } };
+  editUser: { in: { id: string } & Limits; out: {} };
+  /** New invitation for an existing account; signed-in devices stay signed in. */
+  invite: { in: { id: string }; out: { invite: string } };
+  signOutUser: { in: { id: string }; out: {} };
+  removeUser: { in: { id: string }; out: {} };
+}
+export type Op = keyof Ops;

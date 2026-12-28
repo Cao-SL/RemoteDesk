@@ -17,7 +17,7 @@ import { platformName } from './platform.ts';
 const FAIL: Record<string, string> = {
   'need-password': '请输入对方电脑上显示的临时密码，或已设置的永久密码', 'bad-password': '密码不正确', locked: '密码错误次数过多，对方已临时锁定', 'not-trusted': '对方已取消对本设备的信任，请输入密码',
   'host-unverified': '无法验证对方身份，连接已中止。服务器或网络可能被篡改', protocol: '对方版本不兼容或连接被干扰', timeout: '对方没有及时响应', busy: '对方连接数已满，请稍后再试',
-  unavailable: '设备不在线，或设备码有误', 'rate-limited': '操作太频繁，请稍后再试', version: '版本过旧，请更新客户端', 'access-key': '服务器需要访问密钥，或密钥不正确',
+  unavailable: '设备不在线，或设备码有误', 'rate-limited': '操作太频繁，请稍后再试', version: '版本过旧，请更新客户端', login: '登录已失效，请重新登录', disabled: '账号已停用或到期，请联系管理员', ticket: '协助链接已失效或已被使用，请让对方重新生成', quota: '无法直连，而本月的中转流量已用完',
   offline: '无法连接服务器', denied: '对方拒绝了连接请求', unreachable: '无法建立连接，请检查双方网络', ended: '连接已结束', 'bad-request': '请求无效', replaced: '连接已被取代',
 };
 const PHASE: Record<string, string> = { connecting: '正在连接服务器', auth: '正在验证身份', waiting: '等待对方确认', linking: '正在建立直连通道', reconnecting: '网络中断，正在重新连接' };
@@ -28,6 +28,7 @@ const ROUTE: Record<string, string> = { lan: '局域网直连', p2p: 'P2P 直连
 type Panel = '' | 'display' | 'shortcuts' | 'more' | 'files';
 
 export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => void }) {
+  const guest = 'ticket' in launch.auth;
   const root = useRef<HTMLDivElement>(null), video = useRef<HTMLVideoElement>(null), dot = useRef<HTMLDivElement>(null), kb = useRef<HTMLTextAreaElement>(null);
   const ses = useRef<ViewerSession | null>(null), stage = useRef<Stage | null>(null);
   const [phase, setPhase] = useState<Phase>('connecting');
@@ -84,8 +85,8 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
     });
     st.touchMode = touch;
     const s = ses.current = new ViewerSession({
-      server: launch.server, accessKey: launch.accessKey, id: launch.id, name: launch.name, os: platformName(), forceRelay: launch.forceRelay,
-      password: launch.password, hostPub: recents().find((r) => r.id === launch.id)?.hostPub,
+      server: launch.server, auth: launch.auth, id: launch.id, name: launch.name, os: platformName(), forceRelay: launch.forceRelay,
+      password: launch.password, hostPub: guest ? undefined : recents().find((r) => r.id === launch.id)?.hostPub,
     }, {
       phase: (p, code, retry, detail) => {
         setPhase(p);
@@ -96,7 +97,7 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
       stream: (m) => { if (v.srcObject !== m) v.srcObject = m; void v.play().catch(() => {}); },
       host: (h) => {
         setHost(h);
-        remember({ id: launch.id, name: h.name, os: h.platform });
+        if (!guest) remember({ id: launch.id, name: h.name, os: h.platform });
         window.desk?.viewer?.setTitle(h.name);
         document.title = h.name;
         st.cmdAsCtrl = /Mac/.test(navigator.platform) && h.platform !== 'darwin';
@@ -226,7 +227,7 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
           <label class="row"><span class="grow">按原始尺寸显示</span><input type="checkbox" class="switch" checked={actual} onChange={(e) => setActual(e.currentTarget.checked)} /></label>
           <label class="row"><span class="grow">显示连接信息</span><input type="checkbox" class="switch" checked={showStats} onChange={(e) => setShowStats(e.currentTarget.checked)} /></label>
           {!coarse && ctl && <button class="item" onClick={() => { setPanel(''); stage.current?.lockPointer(); toast('已锁定鼠标，按 Esc 退出'); }}><Icon n="mouse" /><span class="grow">游戏鼠标<small>锁定指针，发送相对移动</small></span></button>}
-          {canUseIdentity() && <button class="item" disabled={trust !== 'no'} onClick={askTrust}><Icon n="shield" /><span class="grow">{trust === 'yes' ? '已信任，下次免密连接' : trust === 'asking' ? '等待对方确认…' : '信任本设备，下次免密'}</span></button>}
+          {!guest && canUseIdentity() && <button class="item" disabled={trust !== 'no'} onClick={askTrust}><Icon n="shield" /><span class="grow">{trust === 'yes' ? '已信任，下次免密连接' : trust === 'asking' ? '等待对方确认…' : '信任本设备，下次免密'}</span></button>}
         </div>
       )}
       {live && panel === 'files' && files && <Files client={files} close={() => setPanel('')} />}

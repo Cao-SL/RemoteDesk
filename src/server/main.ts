@@ -11,6 +11,7 @@ import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { MAX_WS_MESSAGE } from '../shared/protocol.ts';
 import type { IceServer } from '../shared/protocol.ts';
+import { Accounts, createSetup } from './accounts.ts';
 import { DeviceStore } from './devices.ts';
 import { Hub } from './hub.ts';
 import { ipBucket, isPublicV4, plainIp } from './limits.ts';
@@ -30,9 +31,17 @@ const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 const dataDir = resolve(env.DATA_DIR ?? 'data');
 mkdirSync(dataDir, { recursive: true });
 
+const plainHttp = env.TLS === 'off', port = int('PORT', 8443);
+
+if (process.argv.includes('--setup-link')) {
+  // Behind a proxy (TLS=off) the public address is plain https; override with PUBLIC_URL when it is not.
+  const base = env.PUBLIC_URL?.replace(/\/+$/, '') || (plainHttp && env.PUBLIC_HOST ? `https://${env.PUBLIC_HOST}` : `https://${env.PUBLIC_HOST || 'localhost'}:${port}`);
+  console.log(`管理员密码设置链接（24 小时内有效，只能用一次，请勿转发）：\n${base}/#join=${createSetup(dataDir)}.admin`);
+  process.exit(0);
+}
+
 // ---------- TLS ----------
 
-const plainHttp = env.TLS === 'off';
 if (!!env.TLS_CERT !== !!env.TLS_KEY) throw new Error('TLS_CERT 和 TLS_KEY 需要同时设置');
 const realCert = !!(env.TLS_CERT && env.TLS_KEY);
 
@@ -85,13 +94,14 @@ function externalIp(): string {
   return all.find(isPublicV4) ?? all[0] ?? '127.0.0.1';
 }
 
-function iceServers(host: string, sid: string): IceServer[] {
+function iceServers(host: string, sid: string, account: string | null): IceServer[] {
   const out: IceServer[] = extraStun.length ? [{ urls: extraStun }] : [];
-  const cred = () => turnCredentials(turnSecret, createHash('sha256').update(sid).digest('hex').slice(0, 16), 12 * 3600);
-  if (externalTurn.length) return [...out, { urls: externalTurn, ...cred() }];
+  const cred = () => turnCredentials(turnSecret, `${account}.${createHash('sha256').update(sid).digest('hex').slice(0, 16)}`, 12 * 3600);
+  if (externalTurn.length) return !account ? out : [...out, { urls: externalTurn, ...cred() }];
   const h = env.PUBLIC_HOST || host;
   if (!relayOn) return out;
   out.push({ urls: [`stun:${h}:${turnPort}`] });
+  if (!account) return out;
   const urls = [`turn:${h}:${turnPort}?transport=udp`, `turn:${h}:${turnPort}?transport=tcp`];
   if (turnsPort) urls.push(`turns:${h}:${turnsPort}?transport=tcp`);
   out.push({ urls, ...cred() });
@@ -154,7 +164,9 @@ function onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
 // ---------- wiring ----------
 
 const devices = new DeviceStore(join(dataDir, 'devices.json'));
-const hub = new Hub({ devices, accessKey: env.ACCESS_KEY || undefined, iceServers, log });
+const accounts = new Accounts(join(dataDir, 'accounts.json'));
+let turn: TurnServer | undefined;
+const hub = new Hub({ accounts, devices, iceServers, stopRelay: (id) => turn?.stopAccount(id), log });
 
 const tlsOpts = plainHttp ? null : await tlsFiles();
 const server = tlsOpts ? https.createServer({ ...tlsOpts, minVersion: 'TLSv1.2' }, onRequest) : http.createServer(onRequest);
@@ -202,15 +214,14 @@ setInterval(() => {
   }
 }, 25_000).unref();
 
-const port = int('PORT', 8443), bind = env.BIND || undefined;
-let turn: TurnServer | undefined;
+const bind = env.BIND || undefined;
 if (relayOn) {
   const ip = externalIp();
   turn = new TurnServer({
     port: turnPort, tlsPort: turnsPort || undefined, tls: tlsOpts ? () => tlsOpts : undefined,
     secret: turnSecret, externalIp: ip, minPort: int('RELAY_MIN_PORT', 49160), maxPort: int('RELAY_MAX_PORT', 49659),
     allowPrivatePeers: flag('RELAY_ALLOW_PRIVATE'), maxAllocations: int('RELAY_MAX_ALLOCATIONS', 400),
-    maxPerUser: 32, maxMbps: int('RELAY_MAX_MBPS', 50), log,
+    maxPerUser: 32, maxMbps: int('RELAY_MAX_MBPS', 50), onUsage: (id, n) => hub.usage(id, n), mayRelay: (id) => hub.mayRelay(id), log,
   });
   await turn.start();
   log(`STUN/TURN: 端口 ${turnPort} (UDP+TCP)${turnsPort ? `, ${turnsPort} (TLS)` : ''}，中转地址 ${ip}`);
@@ -221,7 +232,8 @@ server.listen(port, bind, () => {
   log(`信令与网页: ${plainHttp ? 'http' : 'https'}://${env.PUBLIC_HOST || lanAddresses()[0] || 'localhost'}:${port}`);
   if (plainHttp) log('警告: TLS=off，只能放在 HTTPS 反向代理后面使用');
   if (tlsOpts && !realCert) log(`自签名证书 SHA-256 指纹（首次连接时请核对）:\n  ${new X509Certificate(tlsOpts.cert).fingerprint256}`);
-  if (!env.ACCESS_KEY) log('提示: 未设置 ACCESS_KEY，任何人都可以使用本服务器中转');
+  if (!accounts.hasAdmin) log('还没有管理员。用同样的环境变量加 --setup-link 参数再运行一次，获取设置链接');
+  if (env.ACCESS_KEY) log('提示: ACCESS_KEY 已不再使用，改为账号登录');
 });
 
 if (realCert) {
@@ -238,4 +250,4 @@ if (realCert) {
   }, 3600_000).unref();
 }
 
-for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { devices.flush(); process.exit(0); });
+for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { devices.flush(); accounts.flush(); process.exit(0); });

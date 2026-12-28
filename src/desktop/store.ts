@@ -14,9 +14,13 @@ export interface Persisted {
   pins: Record<string, string>;
 }
 
+/** Address built into this copy of the app (see scripts/build.mjs), so users never have to type one. */
+declare const __DEFAULT_SERVER__: string;
+const builtIn = () => process.env.SUIDESK_SERVER ?? __DEFAULT_SERVER__;
+
 const defaults = (): Persisted => ({
   settings: {
-    server: process.env.SUIDESK_SERVER ?? '', accessKey: '', deviceName: hostname().slice(0, 40), allowRemote: true, tempPassword: true,
+    server: builtIn(), token: '', user: '', deviceName: hostname().slice(0, 40), allowRemote: true, tempPassword: true,
     rotateAfterSession: true, confirm: false, localPriority: true, forceRelay: false, autoStart: false,
     perms: { control: true, clipboard: true, files: true, audio: true },
   },
@@ -45,7 +49,7 @@ export class Store {
       const s = { ...d.settings, ...j.settings, perms: { ...d.settings.perms, ...j.settings?.perms } };
       const hash = unwrap(j.perm?.hash);
       this.data = {
-        settings: { ...s, accessKey: unwrap(j.settings?.accessKey) }, id: String(j.id ?? ''),
+        settings: { ...s, accessKey: undefined, server: s.server || builtIn(), token: unwrap(j.settings?.token) }, id: String(j.id ?? ''),
         perm: hash ? { id: String(j.perm.id), hash } : null, trusted: Array.isArray(j.trusted) ? j.trusted : [], pins: j.pins ?? {},
       };
     } catch (e) {
@@ -55,7 +59,7 @@ export class Store {
   }
   save(): void {
     const d = this.data;
-    const out = { ...d, settings: { ...d.settings, accessKey: wrap(d.settings.accessKey) }, perm: d.perm && { id: d.perm.id, hash: wrap(d.perm.hash) } };
+    const out = { ...d, settings: { ...d.settings, token: wrap(d.settings.token) }, perm: d.perm && { id: d.perm.id, hash: wrap(d.perm.hash) } };
     mkdirSync(app.getPath('userData'), { recursive: true });
     writeFileSync(this.#file + '.tmp', JSON.stringify(out, null, 1), { mode: 0o600 });
     renameSync(this.#file + '.tmp', this.#file);

@@ -5,6 +5,7 @@ const root = path.join(__dirname, '../..'), shots = path.join(root, 'dist/test/s
 fs.mkdirSync(shots, { recursive: true });
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'suidesk-viewer-')));
 protocol.registerSchemesAsPrivileged([{ scheme: 'mock', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+const ASSIST = `#a=123456789.${'T'.repeat(24)}.abcd2345`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok, extra = '') => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${extra}`); };
@@ -20,7 +21,7 @@ app.whenReady().then(async () => {
     return new Response(f === '/app.js' ? mocked : fs.readFileSync(path.join(web, path.basename(f))), { headers: { 'Content-Type': type, 'Content-Security-Policy': css } });
   });
   const mk = async (width, height, hash, mobile) => {
-    const w = new BrowserWindow({ width, height, useContentSize: true, webPreferences: { backgroundThrottling: false } });
+    const w = new BrowserWindow({ width, height, useContentSize: true, webPreferences: { backgroundThrottling: false, preload: path.join(__dirname, 'stub-server.js'), contextIsolation: false } });
     w.webContents.on('console-message', (e) => { if (e.level !== 'info' && e.level !== 'debug') console.log('  [page]', e.message.slice(0, 300)); });
     if (mobile) { await w.loadURL('mock://app/icon.svg'); w.webContents.debugger.attach(); const c = (m, p) => w.webContents.debugger.sendCommand(m, p); await c('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true }); await c('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }); }
     await w.loadURL('mock://app/' + hash); await sleep(900);
@@ -30,7 +31,7 @@ app.whenReady().then(async () => {
   const shot = async (w, n) => { await sleep(300); fs.writeFileSync(path.join(shots, n + '.png'), (await w.webContents.capturePage()).toPNG()); };
 
   // ---------- desktop ----------
-  let w = await mk(1280, 800, '#c=123456789.abcd2345');
+  let w = await mk(1280, 800, ASSIST);
   w.focus();
   check('password link leaves the address bar', (await J(w, 'location.href')) === 'mock://app/' && !(await J(w, 'document.body.innerText')).includes('abcd2345'));
   await take(w); const E = (o) => w.webContents.sendInputEvent(o);
@@ -55,8 +56,8 @@ app.whenReady().then(async () => {
   await J(w, 'document.querySelector("[aria-label=更多]").click()'); w.destroy();
 
   // ---------- phone ----------
-  w = await mk(390, 780, '', true); await shot(w, 'phone-home'); w.destroy();
-  w = await mk(390, 780, '#c=123456789.abcd2345', true); await take(w);
+
+  w = await mk(390, 780, ASSIST, true); await take(w);
   const T = (type, pts) => w.webContents.debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
   const tap = async (...p) => { await T('touchStart', p); await sleep(50); await T('touchEnd', []); };
   const B = (l) => JSON.stringify(l.filter((e) => e.t === 'b').map((e) => [e.b, e.d]));
@@ -80,8 +81,32 @@ app.whenReady().then(async () => {
   l = (await take(w)).filter((e) => e.t === 'k'); check('sticky Ctrl + c', JSON.stringify(l.map((e) => e.c + (e.d ? '+' : '-'))) === '["ControlLeft+","KeyC+","KeyC-","ControlLeft-"]', JSON.stringify(l)); await shot(w, 'phone-keys');
   await J(w, 'document.querySelector(".kb").blur()'); await J(w, 'document.querySelector("[aria-label=更多]").click()'); await shot(w, 'phone-more'); await J(w, '[...document.querySelectorAll(".sheet button")].find(b=>b.textContent=="文件传输").click()'); await shot(w, 'phone-files');
   check('no overflow on phone', await J(w, 'document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".bar button")].every(b=>{const r=b.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth}) && !!document.querySelector(".bar [aria-label=断开连接]")')); w.destroy();
-  w = await mk(844, 390, '#c=123456789.abcd2345', true); await shot(w, 'phone-landscape'); w.destroy();
-  w = await mk(390, 780, '#c=123456789', true); await J(w, 'document.querySelector(".connect").requestSubmit()'); await sleep(500); check('asks for a password when none was given', await J(w, 'document.body.innerText.includes("输入密码")')); await shot(w, 'phone-password');
+  w = await mk(844, 390, ASSIST, true); await shot(w, 'phone-landscape'); w.destroy();
+
+  // ---------- account, phone ----------
+  const fill = (w, v) => J(w, `(()=>{ for (const [n,x] of Object.entries(${JSON.stringify(v)})) { const i=document.querySelector('[name="'+n+'"]'); i.value=x; i.dispatchEvent(new Event('input',{bubbles:true})); } })()`);
+  const click = async (w, t) => { await J(w, `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(t)}).click()`); await sleep(350); };
+  const text = (w) => J(w, 'document.body.innerText'), fits = (w) => J(w, 'document.documentElement.scrollWidth <= innerWidth');
+  w = await mk(390, 780, '#join=' + 'J'.repeat(32) + '.' + encodeURIComponent('laowang'), true); await shot(w, 'phone-join');
+  check('invitation leaves the address bar', (await J(w, 'location.href')) === 'mock://app/');
+  await fill(w, { 'new-password': 'goodpass12', 'repeat-password': 'different12' }); await click(w, '保存并登录'); check('passwords must match', /不一致/.test(await text(w)));
+  await fill(w, { 'repeat-password': 'goodpass12' }); await click(w, '保存并登录'); await sleep(500);
+  check('choosing a password signs in', /我的电脑/.test(await text(w)) && /办公室台式机/.test(await text(w)));
+  await sleep(4200); await shot(w, 'phone-home'); check('no overflow on the phone home page', await fits(w));
+  await J(w, 'document.querySelector("[aria-label=账号和设置]").click()'); await sleep(300); await shot(w, 'phone-account'); check('no overflow on the account page', await fits(w)); await click(w, '完成');
+  await J(w, '[...document.querySelectorAll("button.item")].find(b=>!b.disabled).click()'); await sleep(500); check('own computer still asks for its password', (await text(w)).includes('输入密码')); await shot(w, 'phone-password'); await click(w, '返回');
+  await fill(w, {}); check('offline computers cannot be opened', await J(w, '[...document.querySelectorAll("button.item")].filter(b=>b.disabled).length===1'));
+  await click(w, '账号管理'); await sleep(300); await shot(w, 'phone-admin'); check('no overflow on the phone admin page', await fits(w)); w.destroy();
+  // ---------- account, desktop browser ----------
+  w = await mk(1280, 800, ''); check('stays signed in', /我的电脑/.test(await text(w)));
+  await click(w, '账号管理'); await sleep(300); await shot(w, 'admin'); check('admin list', /明达贸易[\s\S]*已停用[\s\S]*未设密码/.test(await text(w)) && await fits(w));
+  await click(w, '新建账号'); await fill(w, { name: '王 五' }); await click(w, '创建'); check('bad user name is explained', /用户名为 2 到 40/.test(await text(w)));
+  await fill(w, { name: 'WangWu', label: '王五', until: '2027-06-30' }); await shot(w, 'admin-new'); await click(w, '创建'); await sleep(300);
+  const sent = await J(w, 'CALLS.find(c=>c[0]==="addUser")[1]'); check('new account limits', sent.maxDevices === 5 && sent.quota === 100 * 2 ** 30 && new Date(sent.expires).getDate() === 30 && sent.disabled === false, JSON.stringify(sent));
+  check('invitation link', (await J(w, 'document.querySelector("[aria-label=设置链接]").value')).endsWith('/#join=' + 'N'.repeat(32) + '.wangwu')); await shot(w, 'admin-invite'); await click(w, '关闭');
+  await J(w, '[...document.querySelectorAll("tr")].find(r=>r.innerText.includes("明达")).querySelector(".do button").click()'); await sleep(300); await shot(w, 'admin-edit'); await click(w, '取消');
+  await J(w, 'localStorage.setItem("suidesk.token", JSON.stringify("d0.revoked")); location.reload()'); await sleep(1200); check('a revoked login returns to the sign-in page', /登录已失效/.test(await text(w)) && !(await J(w, 'localStorage.getItem("suidesk.token")')).includes('revoked')); await shot(w, 'web-login'); w.destroy();
+  w = await mk(390, 780, '#join=used' + 'J'.repeat(32) + '.x', true); await fill(w, { 'new-password': 'goodpass12', 'repeat-password': 'goodpass12' }); await click(w, '保存并登录'); check('used invitation is explained', /链接已失效/.test(await text(w)));
   console.log(failed ? `${failed} FAILED` : 'ALL PASSED'); app.exit(failed ? 1 : 0);
 }).catch((e) => { console.error('ABORT', e); app.exit(2); });
 app.on('window-all-closed', () => {});

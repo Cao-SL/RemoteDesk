@@ -1,7 +1,9 @@
 /** Wire types shared by the server, the host (controlled side) and the viewer (controlling side). */
 
+import type { Auth, DeviceInfo, Me, Op } from './account.ts';
+
 export const APP_NAME = '随控';
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 export const MAX_WS_MESSAGE = 96 * 1024;
 export const ID_RE = /^[1-9]\d{8}$/;
 
@@ -13,26 +15,34 @@ export const formatId = (id: string): string => id.replace(/(\d{3})(?=\d)/g, '$1
 export interface IceServer { urls: string[]; username?: string; credential?: string }
 
 export type ClientMsg =
-  | { t: 'hello'; v: number; key?: string }
+  | ({ t: 'hello'; v: number } & Auth)
+  | { t: 'call'; n: number; op: Op; a: unknown }
   | { t: 'register'; pub: string; sig: string }
   | { t: 'connect'; target: string }
   | { t: 'relay'; sid: string; d: string }
   | { t: 'grant'; sid: string }
   | { t: 'ice'; sid: string }
-  | { t: 'close'; sid: string }
+  /** `final`: the host ended the session on purpose, so an assistance ticket is used up. */
+  | { t: 'close'; sid: string; final?: boolean }
   | { t: 'ping' };
 
 export type ServerError =
-  | 'version' | 'access-key' | 'unavailable' | 'rate-limited' | 'bad-request' | 'busy' | 'replaced';
+  | 'version' | 'unavailable' | 'rate-limited' | 'bad-request' | 'busy' | 'replaced'
+  | 'login' | 'bad-login' | 'disabled' | 'ticket' | 'invite' | 'device-limit' | 'forbidden' | 'exists' | 'invalid';
 
 export type ServerMsg =
-  | { t: 'challenge'; nonce: string; keyRequired: boolean }
-  | { t: 'ready' }
+  | { t: 'challenge'; v: number; nonce: string }
+  | { t: 'ready'; me?: Me }
+  | { t: 'result'; n: number; d: unknown }
+  | { t: 'refused'; n: number; code: ServerError; retryAfter?: number }
+  | { t: 'devices'; list: DeviceInfo[] }
   | { t: 'registered'; id: string }
-  | { t: 'incoming'; sid: string; ip: string }
+  /** `device`: which device of the account is connecting; absent for a helper with a ticket. */
+  | { t: 'incoming'; sid: string; ip: string; guest: boolean; device?: string }
   | { t: 'connected'; sid: string }
   | { t: 'relay'; sid: string; d: string }
-  | { t: 'ice'; sid: string; servers: IceServer[] }
+  /** `quota`: no relay offered because the account used up its monthly traffic. */
+  | { t: 'ice'; sid: string; servers: IceServer[]; quota?: boolean }
   | { t: 'closed'; sid: string }
   | { t: 'pong' }
   | { t: 'error'; code: ServerError; retryAfter?: number };

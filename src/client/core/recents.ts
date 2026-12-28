@@ -10,7 +10,6 @@ export function remember(r: Partial<Recent> & { id: string }): void {
   const old = recents().find((x) => x.id === r.id);
   save([{ name: '', os: '', ...old, ...r, at: Date.now() }, ...recents().filter((x) => x.id !== r.id)]);
 }
-export function forget(id: string): void { save(recents().filter((x) => x.id !== id)); }
 export function unpin(id: string): void { save(recents().map((x) => (x.id === id ? { ...x, hostPub: undefined } : x))); }
 
 export const pref = {

@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron, chromium } from 'playwright-core';
+import { createAccounts, signInDesktop } from './signin.ts';
 
 const { NAT_MODE: mode, NAT_DIR: dir, NAT_URL: url, NAT_SHOTS: shots } = process.env as Record<string, string>;
 interface HostStatus { id: string; password: string; sessions: number; cursor: { x: number; y: number }; screen: { width: number; height: number } }
@@ -25,8 +26,10 @@ async function host(): Promise<void> {
   const home = await until('home window', () => app.windows().find((w) => w.url().includes('index.html')));
   // Accept the self-signed certificate the way a user would, through the real prompt.
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof dialog.showMessageBox; });
-  const err = await home.evaluate(async (u) => { await window.desk!.app!.update({ rotateAfterSession: false }); return window.desk!.app!.setServer(u, ''); }, url);
+  const err = await home.evaluate(async (u) => { await window.desk!.app!.update({ rotateAfterSession: false }); return window.desk!.app!.setServer(u); }, url);
   if (err) throw new Error(err);
+  await until('account', () => existsSync(join(dir, 'account')), 60_000);
+  await signInDesktop(home, 'nat');
   while (!existsSync(join(dir, 'done'))) {
     const s = await home.evaluate(() => window.desk!.app!.state());
     const at = await app.evaluate(({ screen }) => ({ cursor: screen.getCursorScreenPoint(), screen: screen.getPrimaryDisplay().size }));
@@ -41,9 +44,10 @@ async function host(): Promise<void> {
 
 async function viewer(): Promise<void> {
   const status = () => JSON.parse(readFileSync(statusFile, 'utf8')) as HostStatus;
-  const h = await until('host online', status, 60_000);
   const browser = await chromium.launch({ channel: 'chrome' });
-  const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })).newPage();
+  const { user: page } = await createAccounts(browser, url + readFileSync(join(dir, 'setup'), 'utf8').trim(), 'nat');
+  writeFileSync(join(dir, 'account'), '');
+  const h = await until('host online', status, 60_000);
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log('[viewer]', m.text()); });
   const pass = (s: string) => console.log(`${process.env.GITHUB_ACTIONS ? '::notice::' : ''}PASS ${mode}: ${s}`);
   /** Moving the mouse here must move the real pointer over there: proves picture geometry, input channel and injection. */
@@ -57,9 +61,10 @@ async function viewer(): Promise<void> {
     }, 15_000);
   };
   try {
-    await page.goto(url);
     await page.evaluate(() => localStorage.setItem('suidesk.stats', 'true'));
-    await page.goto('about:blank'); await page.goto(`${url}/#c=${h.id}.${h.password}`);
+    await page.reload();
+    await page.locator('button.item:not([disabled])').first().click();
+    await page.getByLabel('密码', { exact: true }).fill(h.password); await page.getByRole('button', { name: '连接' }).click();
     await until('picture', () => page.evaluate(() => (document.querySelector('video')?.videoWidth ?? 0) > 0));
     const want = mode === 'cone' ? 'P2P 直连' : '服务器中转';
     const route = async () => { const t = (await page.innerText('.stats')).replace(/\s+/g, ' '); return t.includes(want) && (mode !== 'noudp' || t.includes('TCP')) ? t : null; };

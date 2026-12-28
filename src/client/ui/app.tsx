@@ -1,43 +1,54 @@
 import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { forget, pref, recents } from '../core/recents.ts';
+import type { Auth } from '../../shared/account.ts';
+import { b64, random } from '../../shared/bytes.ts';
+import { pref, recents } from '../core/recents.ts';
 import type { AppState, LogEntry, Settings, ViewerLaunch } from '../../shared/desk.ts';
 import { APP_NAME, formatId, ID_RE, normalizeId } from '../../shared/protocol.ts';
+import { AccountCard, errText, Join, Login, MyComputers, thisDevice, useAccount } from './account.tsx';
+import type { Account } from './account.tsx';
+import { Admin } from './admin.tsx';
 import { copy, Modal, Qr, toast, Toasts, Toggle, when } from './common.tsx';
 import { Icon } from './icons.tsx';
-import { osLabel, platformName } from './platform.ts';
+import { platformName } from './platform.ts';
 import { Viewer } from './viewer.tsx';
 
 const desk = window.desk;
 
 // ---------- remote control form, shared by desktop and web ----------
 
-function Connect({ open, initial }: { open: (id: string, password?: string) => void; initial?: string }) {
-  const [id, setId] = useState(initial ? formatId(initial) : ''), [pw, setPw] = useState('');
-  const [list, setList] = useState(recents);
-  useEffect(() => { const f = () => setList(recents()); addEventListener('storage', f); addEventListener('focus', f); return () => { removeEventListener('storage', f); removeEventListener('focus', f); }; }, []);
-  const clean = normalizeId(id), ok = ID_RE.test(clean);
-  const known = list.find((r) => r.id === clean)?.hostPub;
+/** What an assistance QR code or link carries, all of it after the #, which browsers never send to the server. */
+interface AssistLink { id: string; ticket: string; password?: string }
+const parseAssist = (hash: string): AssistLink | null => {
+  const m = /^#a=(\d{9})\.([\w-]{16,64})(?:\.([a-z0-9]{4,32}))?$/.exec(hash);
+  return m && { id: m[1], ticket: m[2], password: m[3] };
+};
+type Open = (id: string, password?: string, ticket?: string) => void;
+
+function Connect({ open, server }: { open: Open; server: string }) {
+  const [id, setId] = useState(''), [pw, setPw] = useState('');
+  const link = /[a-z]/i.test(id), clean = normalizeId(id), ok = link || ID_RE.test(clean);
+  const known = recents().some((r) => r.id === clean && r.hostPub);
+  const submit = (e: Event) => {
+    e.preventDefault();
+    if (link) {
+      let u: URL;
+      try { u = new URL(id.trim()); } catch { toast('链接不完整，请重新复制'); return; }
+      const a = parseAssist(u.hash);
+      if (!a) { toast('这不是协助链接'); return; }
+      if (u.origin !== server) { toast('这个链接来自别的服务器，请用浏览器打开'); return; }
+      open(a.id, a.password, a.ticket);
+    } else if (ok) open(clean, pw.trim() || undefined);
+    setId(''); setPw('');
+  };
   return (
-    <>
-      <form class="card connect" onSubmit={(e) => { e.preventDefault(); if (!ok) { toast('设备码是 9 位数字'); return; } open(clean, pw.trim() || undefined); setPw(''); }}>
-        <h2>控制远程设备</h2>
-        <label>对方设备码<input class="field big" inputMode="numeric" autocomplete="off" placeholder="000 000 000" value={id} onInput={(e) => setId(formatId(normalizeId(e.currentTarget.value).replace(/\D/g, '').slice(0, 9)))} /></label>
-        <label>密码<input class="field" type="password" autocomplete="off" placeholder={known ? '已信任，可留空' : '临时密码或永久密码'} value={pw} onInput={(e) => setPw(e.currentTarget.value)} /></label>
-        <button class="primary wide" disabled={!ok}>连接</button>
-      </form>
-      {list.length > 0 && (
-        <section class="card">
-          <h2>最近连接</h2>
-          <ul class="list">{list.map((r) => (
-            <li key={r.id} class="recent">
-              <button class="item" onClick={() => open(r.id)}><Icon n="pc" /><span class="grow">{r.name || formatId(r.id)}<small>{formatId(r.id)} · {osLabel(r.os)} · {when(r.at)}</small></span>{r.hostPub && <span class="tag">免密</span>}</button>
-              <button class="quiet" aria-label={`移除 ${r.name || r.id}`} onClick={() => { forget(r.id); setList(recents()); }}><Icon n="trash" size={16} /></button>
-            </li>
-          ))}</ul>
-        </section>
-      )}
-    </>
+    <form class="card connect" onSubmit={submit}>
+      <h2>用设备码或协助链接连接</h2>
+      <label>设备码或链接<input class="field" autocomplete="off" autocapitalize="off" spellcheck={false} placeholder="000 000 000" value={id} onInput={(e) => { const v = e.currentTarget.value; setId(/[a-z]/i.test(v) ? v : formatId(normalizeId(v).replace(/\D/g, '').slice(0, 9))); }} /></label>
+      {!link && <label>密码<input class="field" type="password" autocomplete="off" placeholder={known ? '已信任，可留空' : '临时密码或永久密码'} value={pw} onInput={(e) => setPw(e.currentTarget.value)} /></label>}
+      <p class="hint">设备码只能连接本账号的电脑。要帮别人，请让对方在随控里点“扫码协助”，把链接发给你。</p>
+      <div class="actions"><button class="primary" disabled={!ok}>连接</button></div>
+    </form>
   );
 }
 
@@ -45,13 +56,29 @@ function Connect({ open, initial }: { open: (id: string, password?: string) => v
 
 const LINK: Record<string, [string, string]> = {
   online: ['ok', '在线，可被连接'], connecting: ['warn', '正在连接服务器'], off: ['', '已关闭远程访问'], 'no-server': ['bad', '尚未设置服务器'],
-  'need-key': ['bad', '服务器访问密钥不正确'], error: ['bad', '服务器版本不兼容'], replaced: ['bad', '本机身份已在别处登录'],
+  'need-login': ['bad', '尚未登录'], disabled: ['bad', '账号已停用或到期'], error: ['bad', '服务器版本不兼容'], replaced: ['bad', '本机身份已在别处登录'],
 };
 
-function ThisDevice({ s, setup }: { s: AppState; setup: () => void }) {
-  const a = desk!.app!, [show, setShow] = useState(true), [qr, setQr] = useState(false);
+/** Asks for a fresh one-time ticket each time it opens. */
+function Assist({ s, acc, close }: { s: AppState; acc: Account; close: () => void }) {
+  const [t, setT] = useState<{ ticket: string; until: number } | null>(null), [err, setErr] = useState(''), [left, setLeft] = useState(0);
+  const load = () => { setErr(''); acc.call('assist', {}).then(setT, (e) => setErr(errText(e))); };
+  useEffect(load, []);
+  useEffect(() => { if (!t) return; const f = () => setLeft(Math.max(0, Math.ceil((t.until - Date.now()) / 60_000))); f(); const i = setInterval(f, 5000); return () => clearInterval(i); }, [t]);
+  const link = t && `${s.settings.server}/#a=${s.id}.${t.ticket}${s.settings.tempPassword ? '.' + s.tempPassword : ''}`;
+  return (
+    <Modal title="扫码协助" close={close}>
+      {err ? <p class="error">{err}</p> : link && left > 0 ? <Qr text={link} /> : <p class="empty center">{t ? '二维码已过期' : '正在生成'}</p>}
+      <p>用手机扫码，或把链接发给帮你的人，打开就能控制这台电脑，不用注册账号。</p>
+      <p class="hint">{left > 0 ? `${left} 分钟内有效，` : ''}只能给一个人用一次。{s.settings.tempPassword ? '里面包含临时密码，不要发到公开的地方。' : '对方还需要输入这台电脑的永久密码。'}</p>
+      <div class="actions"><button onClick={close}>关闭</button>{link && left > 0 ? <button class="primary" onClick={() => void copy(link, '协助链接')}>复制协助链接</button> : t && <button class="primary" onClick={load}>重新生成</button>}</div>
+    </Modal>
+  );
+}
+
+function ThisDevice({ s, acc }: { s: AppState; acc: Account }) {
+  const a = desk!.app!, [show, setShow] = useState(true), [assist, setAssist] = useState(false);
   const [cls, text] = LINK[s.link] ?? LINK.connecting;
-  const link = `${s.settings.server}/#c=${s.id}${s.settings.tempPassword ? '.' + s.tempPassword : ''}`;
   return (
     <section class="card me">
       <header><h2>本机</h2><span class={`status ${cls}`}><i class={`led ${cls}`} />{text}</span></header>
@@ -59,28 +86,14 @@ function ThisDevice({ s, setup }: { s: AppState; setup: () => void }) {
         <div class="code"><span>设备码</span><b>{formatId(s.id)}</b><button class="quiet" onClick={() => copy(s.id, '设备码')} aria-label="复制设备码"><Icon n="copy" size={18} /></button></div>
         {s.settings.tempPassword && <div class="code"><span>临时密码</span><b class="pw">{show ? s.tempPassword : '••••••••'}</b>
           <button class="quiet" onClick={() => setShow(!show)} aria-label={show ? '隐藏密码' : '显示密码'}><Icon n="eye" size={18} /></button>
+          <button class="quiet" onClick={() => copy(s.tempPassword, '临时密码')} aria-label="复制临时密码"><Icon n="copy" size={18} /></button>
           <button class="quiet" onClick={() => a.rotate()} aria-label="更换临时密码"><Icon n="refresh" size={18} /></button></div>}
-        <div class="actions">
-          <button onClick={() => copy(`设备码：${formatId(s.id)}${s.settings.tempPassword ? `\n临时密码：${s.tempPassword}` : ''}\n网页控制：${s.settings.server}`, '连接信息')}><Icon n="copy" size={16} />复制连接信息</button>
-          <button onClick={() => setQr(true)}><Icon n="qr" size={16} />手机扫码控制</button>
-        </div>
-      </> : <div class="empty"><p>{s.link === 'no-server' ? '填写你部署的服务器地址后，这台电脑就能获得设备码。' : text}</p>{s.link !== 'connecting' && s.link !== 'off' && <button class="primary" onClick={setup}>设置服务器</button>}{s.link === 'off' && <button class="primary" onClick={() => a.update({ allowRemote: true })}>开启远程访问</button>}</div>}
+        <p class="hint">用你自己的其他设备连接时，登录同一账号，再输入上面的密码。</p>
+        <div class="actions"><button onClick={() => setAssist(true)}><Icon n="qr" size={16} />扫码协助</button></div>
+      </> : <div class="empty"><p>{text}</p>{s.link === 'off' && <button class="primary" onClick={() => a.update({ allowRemote: true })}>开启远程访问</button>}</div>}
       {s.sessions.length > 0 && <ul class="list live">{s.sessions.map((x) => <li key={x.sid} class="recent"><span class="item"><i class="led ok" /><span class="grow">{x.name}<small>{x.os} · {x.ip} · {when(x.since)} 起</small></span></span><button class="danger" onClick={() => a.kick(x.sid)}>断开</button></li>)}</ul>}
-      {qr && <Modal title="手机扫码控制" close={() => setQr(false)}><Qr text={link} /><p class="hint">二维码包含临时密码，扫码即可控制这台电脑，请勿转发截图。</p><div class="actions"><button onClick={() => setQr(false)}>关闭</button></div></Modal>}
+      {assist && <Assist s={s} acc={acc} close={() => setAssist(false)} />}
     </section>
-  );
-}
-
-function Server({ s }: { s: AppState }) {
-  const [url, setUrl] = useState(s.settings.server), [key, setKey] = useState(s.settings.accessKey), [busy, setBusy] = useState(false), [err, setErr] = useState('');
-  return (
-    <form class="card" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); const r = await desk!.app!.setServer(url, key); setBusy(false); r ? setErr(r) : toast('服务器设置已保存'); }}>
-      <h2>服务器</h2>
-      <label>地址<input class="field" placeholder="https://remote.example.com" value={url} onInput={(e) => setUrl(e.currentTarget.value)} spellcheck={false} /></label>
-      <label>访问密钥<input class="field" type="password" placeholder="服务器未设置则留空" value={key} onInput={(e) => setKey(e.currentTarget.value)} /></label>
-      {err && <p class="error">{err}</p>}
-      <div class="actions"><button class="primary" disabled={busy}>{busy ? '正在检查…' : '保存'}</button></div>
-    </form>
   );
 }
 
@@ -120,11 +133,11 @@ function Security({ s }: { s: AppState }) {
   );
 }
 
-function General({ s }: { s: AppState }) {
+function General({ s, acc }: { s: AppState; acc: Account }) {
   const a = desk!.app!, [name, setName] = useState(s.settings.deviceName);
   return (
     <div class="cols">
-      <div><Server s={s} /></div>
+      <div><AccountCard acc={acc} user={s.settings.user} server={s.settings.server} signOut={() => void a.setLogin('', '')} /></div>
       <div>
         <section class="card"><h2>本机</h2>
           <label>设备名称<input class="field" value={name} maxLength={40} onInput={(e) => setName(e.currentTarget.value)} onBlur={() => a.update({ deviceName: name })} /></label>
@@ -149,20 +162,19 @@ const TABS = [['home', '远程控制', 'home'], ['security', '安全', 'shield']
 function Desktop() {
   const [s, set] = useState<AppState | null>(null), [tab, setTab] = useState<string>('home');
   useEffect(() => { desk!.app!.onState(set); void desk!.app!.state().then(set); }, []);
+  const acc = useAccount(s?.settings.server ?? '', s?.settings.token ?? '', () => void desk!.app!.setLogin('', ''));
   if (!s) return null;
-  const open = (id: string, pw?: string) => {
-    if (!s.settings.server) { setTab('settings'); toast('请先设置服务器'); return; }
-    if (id === s.id) { toast('这是本机的设备码'); return; }
-    desk!.app!.openViewer(id, pw);
-  };
+  const a = desk!.app!;
+  if (!s.settings.token) return <Login server={s.settings.server} setServer={(u) => a.setServer(u)} device={() => thisDevice(s.settings.deviceName, s.platform, 'desktop')} done={(r) => void a.setLogin(r.token, r.name)} />;
+  const open: Open = (id, pw, ticket) => { if (id === s.id) toast('这是本机的设备码'); else a.openViewer(id, pw, ticket); };
   return (
     <div class="shell">
       <nav aria-label="主导航"><div class="brand"><img src="icon.svg" alt="" /><b>{APP_NAME}</b></div>{TABS.map(([k, n, i]) => <button key={k} aria-current={tab === k ? 'page' : undefined} onClick={() => setTab(k)}><Icon n={i} /><span>{n}</span></button>)}</nav>
       <main>
-        {tab === 'home' && <div class="cols"><div><ThisDevice s={s} setup={() => setTab('settings')} /></div><div><Connect open={open} /></div></div>}
+        {tab === 'home' && <div class="cols"><div><ThisDevice s={s} acc={acc} /></div><div><MyComputers acc={acc} open={open} /><Connect open={open} server={s.settings.server} /></div></div>}
         {tab === 'security' && <Security s={s} />}
         {tab === 'logs' && <Logs />}
-        {tab === 'settings' && <General s={s} />}
+        {tab === 'settings' && <General s={s} acc={acc} />}
       </main>
     </div>
   );
@@ -170,31 +182,48 @@ function Desktop() {
 
 // ---------- web and phone ----------
 
-/** `#c=<id>.<password>` from the QR code. Fragments are never sent to the server; drop it from history as well. */
-function takeLink(): { id: string; password?: string } | null {
-  const m = /^#c=(\d{9})(?:\.([a-z0-9]{4,32}))?$/.exec(location.hash);
-  if (location.hash) history.replaceState(null, '', location.pathname);
-  return m ? { id: m[1], password: m[2] } : null;
+/** Links are one-time secrets: take them out of the address bar and the history at once. */
+function takeHash(): { assist?: AssistLink; join?: { invite: string; name: string } } {
+  const h = location.hash;
+  if (h) history.replaceState(null, '', location.pathname);
+  const j = /^#join=([\w-]{20,64})\.(.+)$/.exec(h);
+  let name = '';
+  try { name = decodeURIComponent(j?.[2] ?? ''); } catch {}
+  return { assist: parseAssist(h) ?? undefined, join: j && name ? { invite: j[1], name } : undefined };
 }
 
 function Web() {
-  const [link] = useState(takeLink);
-  const mk = (id: string, password?: string): ViewerLaunch => ({ id, password, server: location.origin, accessKey: pref.get('key', ''), name: pref.get('name', '') || platformName(), forceRelay: pref.get('relay', false) });
-  const [view, setView] = useState<ViewerLaunch | null>(() => (link?.password ? mk(link.id, link.password) : null));
-  const [set, setSet] = useState(false), [key, setKey] = useState(() => pref.get('key', '')), [name, setName] = useState(() => pref.get('name', '')), [relay, setRelay] = useState(() => pref.get('relay', false));
+  const [link] = useState(takeHash), [join, setJoin] = useState(link.join);
+  const [token, setToken] = useState<string>(() => pref.get('token', '')), [user, setUser] = useState<string>(() => pref.get('user', '')), [note, setNote] = useState('');
+  const [name, setName] = useState(() => pref.get('name', '')), [relay, setRelay] = useState(() => pref.get('relay', false));
+  const mk = (id: string, auth: Auth, password?: string): ViewerLaunch => ({ id, password, server: location.origin, auth, name: name || platformName(), forceRelay: relay });
+  const [view, setView] = useState<ViewerLaunch | null>(() => link.assist ? mk(link.assist.id, { ticket: link.assist.ticket, guest: b64(random(18)) }, link.assist.password) : null);
+  const [set, setSet] = useState(false), [admin, setAdmin] = useState(false);
+  const login = (t: string, u: string) => { pref.set('token', t); pref.set('user', u); setToken(t); setUser(u); };
+  const acc = useAccount(location.origin, token, () => { login('', ''); setSet(false); setAdmin(false); setNote('登录已失效，请重新登录。'); });
   useEffect(() => { document.title = APP_NAME; }, [view]);
+  // Opening another link in this tab only changes the part after #.
+  useEffect(() => { const f = () => { if (location.hash.length > 1) location.reload(); }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
   if (view) return <Viewer launch={view} exit={() => setView(null)} />;
+  const me = thisDevice(name || platformName(), platformName(), 'web');
+  if (join) return <Join invite={join.invite} name={join.name} device={me} cancel={() => setJoin(undefined)} done={(r) => { login(r.token, r.name); setJoin(undefined); r.admin ? setAdmin(true) : toast('密码已设置。在电脑上安装随控并登录，就能在这里看到它'); }} />;
+  if (!token) return <Login server={location.origin} note={note} device={() => me} done={(r) => { setNote(''); login(r.token, r.name); }} />;
+  if (admin) return <Admin acc={acc} back={() => setAdmin(false)} />;
   return (
     <div class="web">
-      <header class="brand"><img src="icon.svg" alt="" /><b>{APP_NAME}</b><span class="grow" /><button class="quiet" onClick={() => setSet(true)} aria-label="设置"><Icon n="gear" /></button></header>
+      <header class="brand"><img src="icon.svg" alt="" /><b>{APP_NAME}</b><span class="grow" />{acc.me?.admin && <button onClick={() => setAdmin(true)}>账号管理</button>}<button class="quiet" onClick={() => setSet(!set)} aria-pressed={set} aria-label="账号和设置"><Icon n="gear" /></button></header>
       {!isSecureContext && <p class="error card">当前不是 HTTPS 连接，免密和剪贴板不可用，页面也可能被篡改。请改用 https:// 访问。</p>}
-      <Connect initial={link?.id} open={(id, pw) => setView(mk(id, pw))} />
-      {set && <Modal title="设置" close={() => setSet(false)}>
-        <label>本设备名称<input class="field" value={name} maxLength={40} placeholder={platformName()} onInput={(e) => { setName(e.currentTarget.value); pref.set('name', e.currentTarget.value); }} /></label>
-        <label>服务器访问密钥<input class="field" type="password" value={key} placeholder="服务器未设置则留空" onInput={(e) => { setKey(e.currentTarget.value); pref.set('key', e.currentTarget.value.trim()); }} /></label>
-        <Toggle label="始终通过服务器中转" on={relay} set={(v) => { setRelay(v); pref.set('relay', v); }} />
-        <div class="actions"><button class="primary" onClick={() => setSet(false)}>完成</button></div>
-      </Modal>}
+      {set ? <>
+        <AccountCard acc={acc} user={user} server={location.origin} signOut={() => { login('', ''); setSet(false); }} />
+        <section class="card"><h2>本设备</h2>
+          <label>名称<input class="field" value={name} maxLength={40} placeholder={platformName()} onInput={(e) => { setName(e.currentTarget.value); pref.set('name', e.currentTarget.value); }} onBlur={() => acc.call('rename', { name: name || platformName() }).catch(() => {})} /></label>
+          <Toggle label="始终通过服务器中转" on={relay} set={(v) => { setRelay(v); pref.set('relay', v); }} />
+        </section>
+        <button class="primary wide" onClick={() => setSet(false)}>完成</button>
+      </> : <>
+        <MyComputers acc={acc} open={(id) => setView(mk(id, { token }))} />
+        <Connect server={location.origin} open={(id, pw, ticket) => setView(mk(id, ticket ? { ticket, guest: b64(random(18)) } : { token }, pw))} />
+      </>}
     </div>
   );
 }

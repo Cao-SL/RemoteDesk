@@ -15,7 +15,6 @@ services:
       TRUST_PROXY: "1"
       PUBLIC_HOST: ${DOMAIN:?在 .env 中设置 DOMAIN}
       EXTERNAL_IP: ${EXTERNAL_IP:?在 .env 中设置 EXTERNAL_IP}
-      ACCESS_KEY: ${ACCESS_KEY:-}
       RELAY_MAX_MBPS: ${RELAY_MAX_MBPS:-50}
   caddy:
     image: caddy:2-alpine

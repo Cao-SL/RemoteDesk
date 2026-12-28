@@ -5,3 +5,4 @@ data/
 *.log
 .env
 test-output/
+build.local.json

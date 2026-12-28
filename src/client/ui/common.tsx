@@ -46,4 +46,5 @@ export function Qr({ text }: { text: string }) {
 }
 
 export const bytes = (n: number): string => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+export const day = (t: number): string => new Date(t).toLocaleDateString('zh-CN');
 export const when = (t: number): string => new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });

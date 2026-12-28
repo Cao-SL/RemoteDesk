@@ -1,10 +1,13 @@
+import type { Auth } from './account.ts';
 import type { DisplayInfo, InputMsg, Permissions, Shortcut } from './protocol.ts';
 
 /** Bridge between the Electron main process and its sandboxed windows. Absent in plain browsers. */
 
 export interface Settings {
   server: string;
-  accessKey: string;
+  /** Proves this installation is signed in; belongs to `user`. */
+  token: string;
+  user: string;
   deviceName: string;
   allowRemote: boolean;
   tempPassword: boolean;
@@ -18,7 +21,7 @@ export interface Settings {
 
 export interface TrustedDevice { pub: string; name: string; os: string; added: number }
 
-export type HostLink = 'off' | 'no-server' | 'connecting' | 'online' | 'need-key' | 'error' | 'replaced';
+export type HostLink = 'off' | 'no-server' | 'connecting' | 'online' | 'need-login' | 'disabled' | 'error' | 'replaced';
 
 export interface HostSessionInfo { sid: string; name: string; os: string; ip: string; since: number; kind: string }
 
@@ -34,7 +37,7 @@ export interface AppState {
 
 export interface HostSecrets { temp: string | null; perm: string | null }
 
-export interface ViewerLaunch { id: string; password?: string; server: string; accessKey: string; name: string; forceRelay: boolean }
+export interface ViewerLaunch { id: string; password?: string; server: string; auth: Auth; name: string; forceRelay: boolean }
 
 export interface FsEntry { n: string; d: boolean; s: number; m: number }
 export interface FsListing { path: string; parent: string | null; entries: FsEntry[] }
@@ -84,13 +87,15 @@ export interface DeskApp {
   onState(fn: (s: AppState) => void): void;
   update(s: Partial<Settings>): Promise<void>;
   /** Resolves to an error text, or null when saved. */
-  setServer(url: string, key: string): Promise<string | null>;
+  setServer(url: string): Promise<string | null>;
+  /** Empty strings sign out. */
+  setLogin(token: string, user: string): Promise<void>;
   setPermanent(password: string | null): Promise<string | null>;
   rotate(): void;
   kick(sid: string): void;
   untrust(pub: string): void;
   logs(): Promise<LogEntry[]>;
-  openViewer(id: string, password?: string): void;
+  openViewer(id: string, password?: string, ticket?: string): void;
   relaunchElevated(): void;
 }
 
