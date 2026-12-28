@@ -23,23 +23,19 @@ jobs:
       - run: npm ci && npx install-electron
       - shell: bash
         run: |
-          for sw in "" "webrtc-max-cpu-consumption-percentage=100" "disable-features=AllowWgcScreenCapturer,AllowWgcDesktopCapturer" "disable-features=AllowWgcScreenCapturer,AllowWgcDesktopCapturer webrtc-max-cpu-consumption-percentage=100"; do SW="$sw" timeout 40 node_modules/electron/dist/electron.exe test/capture/main.cjs 2>&1 | grep -E 'CAPTURE|^ERR|^timeout' || true; done
+          for fr in 60 90 120 144; do for sw in "" "webrtc-max-cpu-consumption-percentage=100"; do FR=$fr SW="$sw" timeout 40 node_modules/electron/dist/electron.exe test/capture/main.cjs 2>&1 | grep -E 'CAPTURE|^ERR|^timeout' || true; done; done
   far:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: base, screen: 1280x800, host: '', viewer: '', lab: '[{"name":"now"},{"name":"now loss1","loss":1},{"name":"h264","codec":"video/h264","hint":"detail"}]' }
-          - { id: h264, screen: 1280x800, host: '', viewer: '', lab: '[{"name":"h264 loss1","codec":"video/h264","hint":"detail","loss":1},{"name":"h264 3M","codec":"video/h264","hint":"detail","rate":3},{"name":"h264 L1T2 loss1","codec":"video/h264","hint":"detail","mode":"L1T2","loss":1}]' }
-          - { id: fast, screen: 1280x800, host: '', viewer: '', lab: '[{"name":"h264 max25","codec":"video/h264","hint":"detail","max":25,"start":10000},{"name":"h264 max25 loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"h264 max25 3M","codec":"video/h264","hint":"detail","max":25,"start":10000,"rate":3}]' }
-          - { id: pace, screen: 1280x800, host: 'WebRTC-ProbingScreenshareBwe/2.5,1000,80,40,-60,3/', viewer: '', lab: '[{"name":"h264 max25 pace2.5","codec":"video/h264","hint":"detail","max":25,"start":10000},{"name":"h264 max25 pace2.5 loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"h264 max25 pace2.5 3M","codec":"video/h264","hint":"detail","max":25,"start":10000,"rate":3}]' }
-          - { id: rtt, screen: 1280x800, host: 'WebRTC-ProbingScreenshareBwe/2.5,1000,80,40,-60,3/', viewer: 'WebRTC-RttMult/Enabled-0.0,30.0/', lab: '[{"name":"h264 max25 rttmult loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"now rttmult loss1","loss":1},{"name":"h264 max25 rttmult loss3","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":3}]' }
-          - { id: hd, screen: 1920x1080, host: '', viewer: '', lab: '[{"name":"1080 now"},{"name":"1080 h264","codec":"video/h264","hint":"detail"},{"name":"1080 h264 max25","codec":"video/h264","hint":"detail","max":25,"start":10000}]' }
-          - { id: hdpace, screen: 1920x1080, host: 'WebRTC-ProbingScreenshareBwe/2.5,1000,80,40,-60,3/', viewer: 'WebRTC-RttMult/Enabled-0.0,30.0/', lab: '[{"name":"1080 h264 max25 pace2.5","codec":"video/h264","hint":"detail","max":25,"start":10000},{"name":"1080 h264 pace2.5 loss1","codec":"video/h264","hint":"detail","max":25,"start":10000,"loss":1},{"name":"1080 h264 pace2.5 3M","codec":"video/h264","hint":"detail","max":25,"start":10000,"rate":3}]' }
+          - { id: old-new, screen: 1280x800, lab: '[{"name":"old","codec":"video/vp9","hint":"motion"},{"name":"new"},{"name":"new 3M","rate":3}]' }
+          - { id: old-new-hd, screen: 1920x1080, lab: '[{"name":"1080 old","codec":"video/vp9","hint":"motion"},{"name":"1080 new"},{"name":"1080 new smooth","quality":"smooth"}]' }
+          - { id: loss, screen: 1280x800, lab: '[{"name":"old loss1","codec":"video/vp9","hint":"motion","loss":1},{"name":"new loss1","loss":1},{"name":"new sharp","quality":"sharp"}]' }
     name: far (${{ matrix.id }})
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    env: { PICTURE_LAB: "${{ matrix.lab }}", HOST_TRIALS: "${{ matrix.host }}", VIEWER_TRIALS: "${{ matrix.viewer }}", SCREEN: "${{ matrix.screen }}" }
+    env: { PICTURE_LAB: "${{ matrix.lab }}", SCREEN: "${{ matrix.screen }}" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

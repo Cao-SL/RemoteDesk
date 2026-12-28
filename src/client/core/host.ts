@@ -51,7 +51,8 @@ class Capture {
     // The main process picks the source for the *next* request, so requests must not overlap.
     const run = async () => {
       await this.#desk.selectDisplay(display);
-      const video = { frameRate: { ideal: 60, max: 144 } };
+      // Windows wakes the capture only every 15.6 ms, so asking for 60 (every 16.7 ms) yields about 32. The encoder limits it to 60 again.
+      const video = { frameRate: { ideal: 120, max: 144 } };
       const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
       try { return await navigator.mediaDevices.getDisplayMedia({ video, audio }); }
       catch { // machines without an audio device
@@ -254,8 +255,9 @@ class HostSession {
     const vt = pc.addTransceiver('video', { direction: 'sendonly' });
     const at = pc.addTransceiver('audio', { direction: 'sendonly' });
     this.#video = vt.sender; this.#audio = at.sender;
+    const d = this.#e.displays.find((x) => x.id === this.display), size = (d && { w: d.width, h: d.height }) ?? { w: 1920, h: 1080 };
     for (const from of [RTCRtpSender, RTCRtpReceiver]) { // which list is accepted depends on the Chromium version
-      try { vt.setCodecPreferences(await preferredCodecs(1920, 1080, from)); break; } catch {}
+      try { vt.setCodecPreferences(await preferredCodecs(size.w, size.h, from)); break; } catch {}
     }
     if (this.#done) return;
     await this.#source();

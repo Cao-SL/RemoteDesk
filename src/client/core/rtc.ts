@@ -47,13 +47,17 @@ export function planEncoding(q: Quality, src: { w: number; h: number }, view: { 
   const px = (src.w * src.h) / (scale * scale), ref = 1920 * 1080, k = Math.min(3, Math.max(0.5, px / ref));
   switch (q) {
     case 'smooth': return { maxBitrate: 3e6, scale, fps: Math.min(fps, 60), hint: 'motion', degrade: 'maintain-framerate' };
-    case 'balanced': return { maxBitrate: 8e6 * k, scale, fps: Math.min(fps, 60), hint: 'motion', degrade: 'balanced' };
+    case 'balanced': return { maxBitrate: 8e6 * k, scale, fps: Math.min(fps, 60), hint: 'detail', degrade: 'balanced' };
     case 'sharp': return { maxBitrate: 18e6 * k, scale, fps: Math.min(fps, 60), hint: 'detail', degrade: 'maintain-resolution' };
     case 'original': return { maxBitrate: 40e6 * k, scale: 1, fps, hint: 'detail', degrade: 'maintain-resolution' };
   }
 }
 
-/** Hardware H.264 when the machine has it, otherwise VP9, whose screen-content tools suit software encoding. */
+/**
+ * H.264 first, also in software: with screen content it recognises scrolling and keeps frames small. Measured against
+ * VP9 over a path with 320 ms round trip (test/net/picture.ts): half the lag while scrolling, a fraction of the data per page.
+ * Beyond 2560x1600 software H.264 is too slow, so VP9 takes over there.
+ */
 export async function preferredCodecs(w: number, h: number, from: { getCapabilities(kind: string): RTCRtpCapabilities | null }): Promise<RTCRtpCodec[]> {
   const all = from.getCapabilities('video')?.codecs ?? [];
   let hw = false;
@@ -61,7 +65,7 @@ export async function preferredCodecs(w: number, h: number, from: { getCapabilit
     const i = await navigator.mediaCapabilities.encodingInfo({ type: 'webrtc', video: { contentType: 'video/H264', width: w, height: h, bitrate: 1e7, framerate: 60 } } as MediaEncodingConfiguration);
     hw = i.supported && i.powerEfficient;
   } catch {}
-  const order = hw ? ['video/h264', 'video/vp9', 'video/vp8', 'video/av1'] : ['video/vp9', 'video/h264', 'video/vp8', 'video/av1'];
+  const order = hw || w * h <= 2560 * 1600 ? ['video/h264', 'video/vp9', 'video/vp8', 'video/av1'] : ['video/vp9', 'video/h264', 'video/vp8', 'video/av1'];
   const rank = (c: RTCRtpCodec) => { const i = order.indexOf(c.mimeType.toLowerCase()); return i < 0 ? 99 : i; };
   return [...all].sort((a, b) => rank(a) - rank(b));
 }
