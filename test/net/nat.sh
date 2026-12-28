@@ -19,19 +19,19 @@ cleanup() { touch "$OUT/done"; sleep 1; for n in $ALL; do sudo ip netns pids "$n
 trap cleanup EXIT
 
 for n in $ALL; do sudo ip netns add "$n"; ns "$n" ip link set lo up; done
-ns sd-net ip link add br type bridge
-ns sd-net ip link set br up
+ns sd-net ip link add name br0 type bridge
+ns sd-net ip link set br0 up
 # plug <namespace> <interface> <address>: cable from the bridge
 plug() {
-  sudo ip link add "$2" netns "$1" type veth peer name "p-$1" netns sd-net
-  ns sd-net ip link set "p-$1" master br up
+  sudo ip link add name "$2" netns "$1" type veth peer name "p-$1" netns sd-net
+  ns sd-net ip link set "p-$1" master br0 up
   ns "$1" ip addr add "$3/24" dev "$2"; ns "$1" ip link set "$2" up
 }
 plug sd-srv wan $SRV; plug sd-ra wan 45.0.2.21; plug sd-rb wan 45.0.2.22
 
 # lan <router> <pc> <subnet>
 lan() {
-  sudo ip link add lan netns "$1" type veth peer name eth0 netns "$2"
+  sudo ip link add name lan netns "$1" type veth peer name eth0 netns "$2"
   ns "$1" ip addr add "$3.1/24" dev lan; ns "$1" ip link set lan up
   ns "$2" ip addr add "$3.2/24" dev eth0; ns "$2" ip link set eth0 up
   ns "$2" ip route add default via "$3.1"
