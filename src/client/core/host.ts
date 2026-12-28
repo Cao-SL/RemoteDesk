@@ -51,8 +51,7 @@ class Capture {
     // The main process picks the source for the *next* request, so requests must not overlap.
     const run = async () => {
       await this.#desk.selectDisplay(display);
-      // Windows wakes the capture only every 15.6 ms, so asking for 60 (every 16.7 ms) yields about 32. The encoder limits it to 60 again.
-      const video = { frameRate: { ideal: 120, max: 144 } };
+      const video = { frameRate: { ideal: 60, max: 144 } };
       const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
       try { return await navigator.mediaDevices.getDisplayMedia({ video, audio }); }
       catch { // machines without an audio device

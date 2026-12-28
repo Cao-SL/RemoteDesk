@@ -23,7 +23,7 @@ jobs:
       - run: npm ci && npx install-electron
       - shell: bash
         run: |
-          for fr in 60 90 120 144; do for sw in "" "webrtc-max-cpu-consumption-percentage=100"; do FR=$fr SW="$sw" timeout 40 node_modules/electron/dist/electron.exe test/capture/main.cjs 2>&1 | grep -E 'CAPTURE|^ERR|^timeout' || true; done; done
+          for hi in "" 1; do for fr in 60 120; do HIRES=$hi FR=$fr timeout 40 node_modules/electron/dist/electron.exe test/capture/main.cjs 2>&1 | grep -E 'CAPTURE|^timer|^ERR|^timeout' || true; done; done
   far:
     strategy:
       fail-fast: false
