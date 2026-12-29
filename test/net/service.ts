@@ -111,24 +111,6 @@ try {
   await sw.click(); await until('monitors are back', async () => curtains() === 'none');
   await user.getByLabel('更多').click();
   pass('monitors can be blacked out while the picture stays');
-  ps('rundll32.exe user32.dll,LockWorkStation');
-  await until('locked', async () => desktopNow() !== 'Default').catch((e) => { console.log('::warning::this machine cannot be locked: ' + e); });
-  const lockable = desktopNow() !== 'Default';
-  if (lockable) {
-    await until('lock screen in the picture', async () => differs(before, await look()) > 0.2);
-    await user.waitForTimeout(1500); await shot('2-locked');
-    pass('lock screen is visible');
-    const v = (await user.locator('video').boundingBox())!; await user.mouse.click(v.x + v.width / 2, v.y + v.height / 2); 
-    // Windows Server wants Ctrl+Alt+Del before it asks for the password; elsewhere it does no harm.
-    await user.getByLabel('快捷操作').click(); await user.getByRole('button', { name: 'Ctrl+Alt+Del' }).click();
-    await user.waitForTimeout(3500); await shot('3-prompt'); seen.push(await sketch());
-    if (process.env.WIN_PASSWORD) {
-      await user.keyboard.type(process.env.WIN_PASSWORD, { delay: 40 }); await user.waitForTimeout(500); await shot('4-typed'); seen.push(await sketch()); await user.keyboard.press('Enter');
-      await until('unlocked by typing the password remotely', async () => desktopNow() === 'Default');
-      await user.waitForTimeout(2500); await shot('5-unlocked'); await pointer(0.4, 0.4);
-      pass('unlocked from the other side; normal picture is back');
-    }
-  }
   await user.getByLabel('断开连接').click();
 
   await app.a.close();
@@ -146,6 +128,27 @@ try {
   await until('program takes over again', async () => { const l = (await state()).link, h = running('SuiDeskHost'); if (l === 'online' && !h) return true; throw new Error(`link ${l}, stand-in ${h ? 'still running' : 'stopped'}`); }, 40_000);
   if ((await state()).id !== id) throw new Error('device code changed');
   pass('program started again: same device code, service steps back');
+  // Last, because this machine's password was set by force: signing in with it makes Windows forget the keys that protect stored logins.
+  await open(); await user.waitForTimeout(1500); const normal = await look();
+  ps('rundll32.exe user32.dll,LockWorkStation');
+  await until('locked', async () => desktopNow() !== 'Default').catch((e) => { console.log('::warning::this machine cannot be locked: ' + e); });
+  const lockable = desktopNow() !== 'Default';
+  if (lockable) {
+    await until('lock screen in the picture', async () => differs(normal, await look()) > 0.2);
+    await user.waitForTimeout(1500); await shot('2-locked');
+    pass('lock screen is visible');
+    const v = (await user.locator('video').boundingBox())!; await user.mouse.click(v.x + v.width / 2, v.y + v.height / 2); 
+    // Windows Server wants Ctrl+Alt+Del before it asks for the password; elsewhere it does no harm.
+    await user.getByLabel('快捷操作').click(); await user.getByRole('button', { name: 'Ctrl+Alt+Del' }).click();
+    await user.waitForTimeout(3500); await shot('3-prompt'); seen.push(await sketch());
+    if (process.env.WIN_PASSWORD) {
+      await user.keyboard.type(process.env.WIN_PASSWORD, { delay: 40 }); await user.waitForTimeout(500); await shot('4-typed'); seen.push(await sketch()); await user.keyboard.press('Enter');
+      await until('unlocked by typing the password remotely', async () => desktopNow() === 'Default');
+      await user.waitForTimeout(2500); await shot('5-unlocked'); await pointer(0.4, 0.4);
+      pass('unlocked from the other side; normal picture is back');
+    }
+  }
+  await user.getByLabel('断开连接').click();
   await app.home.evaluate(() => window.desk!.app!.setUnattended(null)); await app.a.close();
   await new Promise((r) => setTimeout(r, 9000));
   if (running('SuiDeskHost')) throw new Error('still reachable after switching it off');
