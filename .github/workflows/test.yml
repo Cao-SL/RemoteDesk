@@ -49,6 +49,8 @@ jobs:
       - run: npm ci
       - run: npx install-electron
       - run: npm run build
+      - shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
       - shell: bash
         run: |
           mkdir -p dist/test
@@ -65,7 +67,7 @@ jobs:
   nat:
     strategy:
       fail-fast: false
-      matrix: { mode: [cone, sym, noudp] }
+      matrix: { mode: [cone, sym, upnp, v6, noudp] }
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -78,6 +80,8 @@ jobs:
       - run: |
           sudo chown root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
           sudo apt-get update -q && sudo apt-get install -qy xvfb libxtst6 iptables
+      - if: matrix.mode == 'upnp'
+        run: printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d && sudo chmod +x /usr/sbin/policy-rc.d && sudo apt-get install -qy miniupnpd-iptables
       - shell: bash
         run: mkdir -p test-output && bash test/net/nat.sh ${{ matrix.mode }} 2>&1 | tee test-output/log.txt
       # Annotations are readable without signing in, unlike the job log.

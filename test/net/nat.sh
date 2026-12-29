@@ -2,6 +2,8 @@
 # Two computers behind two separate routers plus a server, all as network namespaces on one Linux machine.
 #   cone    ports survive NAT             -> hole punching must succeed
 #   sym     random port per destination   -> hole punching fails, relay must take over
+#   upnp    like sym, but the host's router opens a port when asked -> direct after all
+#   v6      like sym, but both homes also have IPv6               -> direct over IPv6
 #   noudp   routers drop all UDP          -> relay over TCP must take over
 #   far     sym, with the relay an ocean away: measures how long the picture takes
 # Nothing here is connected to the outside; the "public" addresses exist only inside the bridge.
@@ -9,7 +11,7 @@ set -Eeuo pipefail
 trap 'echo "nat.sh line $LINENO failed: $BASH_COMMAND" >&2' ERR
 [ "${SUIDESK_NET_TEST:-}" = 1 ] || { echo '网络测试默认不运行。请在允许测试网络的机器上设置 SUIDESK_NET_TEST=1。' >&2; exit 3; }
 [ "$(uname)" = Linux ] || { echo '只支持 Linux' >&2; exit 3; }
-MODE=${1:?用法: nat.sh cone|sym|noudp|far}
+MODE=${1:?用法: nat.sh cone|sym|upnp|v6|noudp|far}
 cd "$(dirname "$0")/../.."
 OUT=$(mktemp -d); SHOTS=$PWD/test-output; mkdir -p "$SHOTS"
 SRV=45.0.2.10 PORT=8443 ME=$(id -un)
@@ -37,7 +39,7 @@ lan() {
   ns "$2" ip addr add "$3.2/24" dev eth0; ns "$2" ip link set eth0 up
   ns "$2" ip route add default via "$3.1"
   ns "$1" sysctl -qw net.ipv4.ip_forward=1
-  local random=''; [ "$MODE" = sym ] || [ "$MODE" = far ] && random=--random-fully
+  local random=''; case "$MODE" in sym|far|upnp|v6) random=--random-fully;; esac
   # shellcheck disable=SC2086
   ns "$1" iptables -t nat -A POSTROUTING -o wan -j MASQUERADE $random
   ns "$1" iptables -P FORWARD DROP
@@ -48,6 +50,24 @@ lan() {
   ns "$1" iptables -A INPUT -i wan -j DROP
 }
 lan sd-ra sd-a 192.168.11; lan sd-rb sd-b 192.168.12
+
+if [ "$MODE" = upnp ]; then # what a home router with UPnP switched on does
+  ns sd-ra iptables -t nat -N MINIUPNPD; ns sd-ra iptables -t nat -A PREROUTING -i wan -j MINIUPNPD
+  ns sd-ra iptables -t nat -N MINIUPNPD-POSTROUTING; ns sd-ra iptables -t nat -I POSTROUTING -o wan -j MINIUPNPD-POSTROUTING
+  ns sd-ra iptables -N MINIUPNPD; ns sd-ra iptables -I FORWARD -i wan ! -o wan -j MINIUPNPD
+  printf '%s\n' ext_ifname=wan listening_ip=lan enable_natpmp=no enable_upnp=yes secure_mode=yes system_uptime=yes uuid=00000000-0000-4000-8000-000000000001 'allow 1024-65535 192.168.11.0/24 1024-65535' 'deny 0-65535 0.0.0.0/0 0-65535' > "$OUT/upnp.conf"
+  ns sd-ra "$(command -v miniupnpd || echo /usr/sbin/miniupnpd)" -d -f "$OUT/upnp.conf" -P "$OUT/upnp.pid" > "$SHOTS/upnp.log" 2>&1 &
+fi
+if [ "$MODE" = v6 ]; then # stateful IPv6 firewalls: only answers get in
+  home6() { # <router> <pc> <own network> <other network> <own wan> <other wan>
+    ns "$1" ip -6 addr add "$5/64" dev wan nodad; ns "$1" ip -6 addr add "$3::1/64" dev lan nodad; ns "$1" sysctl -qw net.ipv6.conf.all.forwarding=1
+    ns "$2" ip -6 addr add "$3::2/64" dev eth0 nodad; ns "$2" ip -6 route add default via "$3::1"
+    ns "$1" ip -6 route add "$4::/64" via "$6"
+    ns "$1" ip6tables -P FORWARD DROP; ns "$1" ip6tables -A FORWARD -i lan -o wan -j ACCEPT; ns "$1" ip6tables -A FORWARD -i wan -o lan -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  }
+  home6 sd-ra sd-a 2408:8206:11:1 2408:8206:12:1 2408:8206:99:1::21 2408:8206:99:1::22
+  home6 sd-rb sd-b 2408:8206:12:1 2408:8206:11:1 2408:8206:99:1::22 2408:8206:99:1::21
+fi
 
 SERVER=(env PUBLIC_HOST=$SRV EXTERNAL_IP=$SRV PORT=$PORT DATA_DIR="$OUT/srv" node dist/server/server.mjs)
 user sd-srv "${SERVER[@]}" --setup-link | grep -oE '/#join=.*' > "$OUT/setup"

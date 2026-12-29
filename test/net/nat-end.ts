@@ -46,6 +46,8 @@ async function viewer(): Promise<void> {
   const status = () => JSON.parse(readFileSync(statusFile, 'utf8')) as HostStatus;
   const browser = await chromium.launch({ channel: 'chrome' });
   const { user: page } = await createAccounts(browser, url + readFileSync(join(dir, 'setup'), 'utf8').trim(), 'nat');
+  // Browsers hide local addresses from pages without this permission; the desktop app does not, and IPv6 needs both ends to know them.
+  if (mode === 'v6') await page.context().grantPermissions(['microphone'], { origin: url });
   writeFileSync(join(dir, 'account'), '');
   const h = await until('host online', status, 60_000);
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log('[viewer]', m.text()); });
@@ -66,10 +68,10 @@ async function viewer(): Promise<void> {
     await page.locator('button.item:not([disabled])').first().click();
     await page.getByLabel('密码', { exact: true }).fill(h.password); await page.getByRole('button', { name: '连接', exact: true }).click();
     await until('picture', () => page.evaluate(() => (document.querySelector('video')?.videoWidth ?? 0) > 0));
-    const want = mode === 'cone' ? 'P2P 直连' : '服务器中转';
+    const want = ['cone', 'upnp', 'v6'].includes(mode) ? 'P2P 直连' : '服务器中转';
     const route = async () => { const t = (await page.innerText('.stats')).replace(/\s+/g, ' '); return t.includes(want) && (mode !== 'noudp' || t.includes('TCP')) ? t : null; };
     pass(`route: ${await until(`route ${want}`, route)}`);
-    if (mode !== 'cone') { await sleep(5000); if (!(await route())) throw new Error('route did not stay on the relay'); }
+    if (want !== 'P2P 直连') { await sleep(5000); if (!(await route())) throw new Error('route did not stay on the relay'); }
     await pointer(0.25, 0.75); await pointer(0.75, 0.4);
     pass('remote pointer follows');
 
@@ -104,6 +106,7 @@ async function viewer(): Promise<void> {
 
     await page.getByLabel('断开连接').click();
     await until('session gone on the host', () => status().sessions === 0);
+    if (mode === 'upnp') await until('port closed again', () => !execFileSync('sudo', ['ip', 'netns', 'exec', 'sd-ra', 'iptables', '-t', 'nat', '-S', 'MINIUPNPD']).toString().includes('DNAT'));
     pass('disconnect');
   } catch (e) {
     await page.screenshot({ path: join(shots, `${mode}.png`) }).catch(() => {});

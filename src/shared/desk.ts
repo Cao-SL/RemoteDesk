@@ -15,6 +15,8 @@ export interface Settings {
   confirm: boolean;
   localPriority: boolean;
   forceRelay: boolean;
+  /** Ask the router to open a port while a connection lasts. */
+  upnp: boolean;
   autoStart: boolean;
   perms: Permissions;
 }
@@ -37,7 +39,7 @@ export interface AppState {
 
 export interface HostSecrets { temp: string | null; perm: string | null }
 
-export interface ViewerLaunch { id: string; password?: string; server: string; auth: Auth; name: string; forceRelay: boolean }
+export interface ViewerLaunch { id: string; password?: string; server: string; auth: Auth; name: string; forceRelay: boolean; upnp: boolean }
 
 export interface FsEntry { n: string; d: boolean; s: number; m: number }
 export interface FsListing { path: string; parent: string | null; entries: FsEntry[] }
@@ -54,7 +56,10 @@ export interface HostEvents {
 }
 export interface HostConfig { settings: Settings; secrets: HostSecrets; trusted: string[] }
 
+export interface DeskPorts { map(ip: string, port: number): Promise<{ ip: string; port: number } | null>; unmap(ip: string, port: number): void }
+
 export interface DeskHost {
+  ports: DeskPorts;
   ready(): Promise<HostConfig>;
   on<K extends keyof HostEvents>(k: K, fn: (v: HostEvents[K]) => void): void;
   status(link: HostLink, id: string): void;
@@ -100,6 +105,7 @@ export interface DeskApp {
 }
 
 export interface DeskViewer {
+  ports: DeskPorts;
   launch(): Promise<ViewerLaunch>;
   setTitle(t: string): void;
   readClipboard(): Promise<string>;

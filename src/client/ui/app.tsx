@@ -143,6 +143,7 @@ function General({ s, acc }: { s: AppState; acc: Account }) {
           <label>设备名称<input class="field" value={name} maxLength={40} onInput={(e) => setName(e.currentTarget.value)} onBlur={() => a.update({ deviceName: name })} /></label>
           <Toggle label="开机自动启动" on={s.settings.autoStart} set={(v) => a.update({ autoStart: v })} />
           <Toggle label="始终通过服务器中转" hint="不向对方暴露本机 IP，延迟会增加" on={s.settings.forceRelay} set={(v) => a.update({ forceRelay: v })} />
+          <Toggle label="自动开放路由器端口" hint="连接期间让路由器临时放行一个端口，更容易直连，断开后收回" on={s.settings.upnp && !s.settings.forceRelay} disabled={s.settings.forceRelay} set={(v) => a.update({ upnp: v })} />
           {s.platform === 'win32' && <div class="row"><span class="grow"><span>管理员权限</span><small>{s.elevated ? '已启用，可操作管理员窗口' : '未启用，无法操作任务管理器等管理员窗口'}</small></span>{!s.elevated && <button onClick={() => a.relaunchElevated()}>以管理员身份重启</button>}</div>}
         </section>
         <p class="hint center">{APP_NAME} {s.version}</p>
@@ -196,7 +197,7 @@ function Web() {
   const [link] = useState(takeHash), [join, setJoin] = useState(link.join);
   const [token, setToken] = useState<string>(() => pref.get('token', '')), [user, setUser] = useState<string>(() => pref.get('user', '')), [note, setNote] = useState('');
   const [name, setName] = useState(() => pref.get('name', '')), [relay, setRelay] = useState(() => pref.get('relay', false));
-  const mk = (id: string, auth: Auth, password?: string): ViewerLaunch => ({ id, password, server: location.origin, auth, name: name || platformName(), forceRelay: relay });
+  const mk = (id: string, auth: Auth, password?: string): ViewerLaunch => ({ id, password, server: location.origin, auth, name: name || platformName(), forceRelay: relay, upnp: false });
   const [view, setView] = useState<ViewerLaunch | null>(() => link.assist ? mk(link.assist.id, { ticket: link.assist.ticket, guest: b64(random(18)) }, link.assist.password) : null);
   const [set, setSet] = useState(false), [admin, setAdmin] = useState(false);
   const login = (t: string, u: string) => { pref.set('token', t); pref.set('user', u); setToken(t); setUser(u); };

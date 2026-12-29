@@ -8,7 +8,7 @@ import type { Identity } from '../../shared/identity.ts';
 import { parseInput, parseToHost, safeLabel } from '../../shared/protocol.ts';
 import type { DisplayInfo, Permissions, Quality, Signal, ToViewer } from '../../shared/protocol.ts';
 import { serveFiles } from './files.ts';
-import { boostStartBitrate, openChannels, planEncoding, preferredCodecs, sendJson } from './rtc.ts';
+import { boostStartBitrate, mappedCandidates, openChannels, planEncoding, preferredCodecs, sendJson } from './rtc.ts';
 import type { Channels } from './rtc.ts';
 import { Signaling } from './signaling.ts';
 import type { Pipe } from './signaling.ts';
@@ -217,6 +217,7 @@ class HostSession {
   #view = { quality: 'balanced' as Quality, fps: 60, w: 1920, h: 1080 };
   #soundOn = true; #lastMove = -1; #done = false; #asking = false;
   #cands: RTCIceCandidateInit[] = []; #jobs: Promise<unknown> = Promise.resolve();
+  #ports = mappedCandidates(undefined, () => {});
   #grace?: ReturnType<typeof setTimeout>; #stopFiles: () => void = () => {};
 
   constructor(e: HostEngine, p: Pipe, auth: HostAuth, kind: AuthKind) {
@@ -243,7 +244,8 @@ class HostSession {
     this.#pc = pc;
     this.#dc = openChannels(pc);
     this.#wire();
-    pc.onicecandidate = (ev) => { if (ev.candidate) this.#signal({ t: 'cand', c: ev.candidate.toJSON() }); };
+    this.#ports = mappedCandidates(this.#e.cfg.settings.upnp ? this.#e.desk.ports : undefined, (c) => this.#signal({ t: 'cand', c }));
+    pc.onicecandidate = (ev) => { if (ev.candidate) { this.#signal({ t: 'cand', c: ev.candidate.toJSON() }); this.#ports.seen(ev.candidate); } };
     pc.onconnectionstatechange = () => {
       clearTimeout(this.#grace);
       if (pc.connectionState === 'connected') this.live = true;
@@ -432,7 +434,7 @@ class HostSession {
     clearTimeout(this.#grace);
     this.#signal({ t: 'bye', reason });
     this.send({ t: 'bye', reason });
-    this.#stopFiles();
+    this.#stopFiles(); this.#ports.stop();
     this.#track?.stop(); this.#sound?.stop();
     if (this.#held) this.#e.capture.release(this.#held);
     setTimeout(() => this.#p.close(graceful), 300);

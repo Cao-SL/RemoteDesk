@@ -7,9 +7,12 @@ const call = (ch: string, ...a: unknown[]) => ipcRenderer.invoke(ch, ...a);
 const tell = (ch: string, ...a: unknown[]) => ipcRenderer.send(ch, ...a);
 const on = (ch: string, fn: (v: any) => void) => { ipcRenderer.on(ch, (_e, v) => fn(v)); };
 
+const ports = (r: string) => ({ map: (ip: string, port: number) => call(`${r}:map-port`, ip, port), unmap: (ip: string, port: number) => tell(`${r}:unmap-port`, ip, port) });
+
 // Each window only receives the functions of its own role; the main process checks the role again.
 const desk: Desk = { role, platform: arg('desk-platform') };
 if (role === 'host') desk.host = {
+  ports: ports('host'),
   ready: () => call('host:ready'), on: (k, fn) => on(`host:${k}`, fn),
   status: (l, id) => tell('host:status', l, id), sessions: (l) => tell('host:sessions', l),
   passwordFailed: (n) => tell('host:password-failed', n), sessionEnded: (k) => tell('host:session-ended', k), log: (e) => tell('host:log', e),
@@ -28,6 +31,7 @@ if (role === 'app') desk.app = {
   logs: () => call('app:logs'), openViewer: (id, p, t) => tell('app:open-viewer', id, p, t), relaunchElevated: () => tell('app:elevate'),
 };
 if (role === 'viewer') desk.viewer = {
+  ports: ports('viewer'),
   launch: () => call('viewer:launch'), setTitle: (t) => tell('viewer:title', t), readClipboard: () => call('viewer:read-clipboard'),
   writeClipboard: (t) => tell('viewer:write-clipboard', t), onClipboard: (fn) => on('viewer:clipboard', fn),
 };

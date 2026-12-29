@@ -21,7 +21,7 @@ const builtIn = () => process.env.SUIDESK_SERVER ?? __DEFAULT_SERVER__;
 const defaults = (): Persisted => ({
   settings: {
     server: builtIn(), token: '', user: '', deviceName: hostname().slice(0, 40), allowRemote: true, tempPassword: true,
-    rotateAfterSession: true, confirm: false, localPriority: true, forceRelay: false, autoStart: false,
+    rotateAfterSession: true, confirm: false, localPriority: true, forceRelay: false, upnp: true, autoStart: false,
     perms: { control: true, clipboard: true, files: true, audio: true },
   },
   id: '', perm: null, trusted: [], pins: {},

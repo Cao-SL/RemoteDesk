@@ -16,6 +16,7 @@ import type { InputMsg, Shortcut } from '../shared/protocol.ts';
 import * as files from './files.ts';
 import { InputController, listDisplays } from './input/controller.ts';
 import type { Injector } from './input/types.ts';
+import { mapPort, unmapAll, unmapPort } from './portmap.ts';
 import { Store } from './store.ts';
 
 if (process.env.SUIDESK_PROFILE) app.setPath('userData', process.env.SUIDESK_PROFILE);
@@ -83,7 +84,7 @@ function openViewer(id: string, password?: string, ticket?: string): void {
   const s = store.data.settings;
   const { width, height } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
   const w = createWindow('viewer', 'index.html', { width: Math.min(1440, Math.round(width * 0.85)), height: Math.min(900, Math.round(height * 0.85)), minWidth: 480, minHeight: 320, title: `${formatId(id)} - ${APP_NAME}` });
-  launches.set(w.webContents.id, { id, password, server: s.server, auth: ticket ? { ticket, guest: randomBytes(18).toString('base64url') } : { token: s.token }, name: s.deviceName, forceRelay: s.forceRelay });
+  launches.set(w.webContents.id, { id, password, server: s.server, auth: ticket ? { ticket, guest: randomBytes(18).toString('base64url') } : { token: s.token }, name: s.deviceName, forceRelay: s.forceRelay, upnp: s.upnp });
   w.once('ready-to-show', () => w.show());
 }
 
@@ -144,7 +145,7 @@ async function rotateTemp(): Promise<void> {
 function update(s: Partial<Settings>): void {
   const cur = store.data.settings, next = { ...cur };
   // Copy known keys with the right type only: this comes from a renderer.
-  for (const k of ['allowRemote', 'tempPassword', 'rotateAfterSession', 'confirm', 'localPriority', 'forceRelay', 'autoStart'] as const) if (typeof s[k] === 'boolean') next[k] = s[k];
+  for (const k of ['allowRemote', 'tempPassword', 'rotateAfterSession', 'confirm', 'localPriority', 'forceRelay', 'upnp', 'autoStart'] as const) if (typeof s[k] === 'boolean') next[k] = s[k];
   if (typeof s.deviceName === 'string') next.deviceName = safeLabel(s.deviceName);
   if (s.perms) next.perms = { ...cur.perms, ...Object.fromEntries(Object.entries(s.perms).filter(([k, v]) => k in cur.perms && typeof v === 'boolean')) };
   store.data.settings = next;
@@ -282,6 +283,11 @@ function wireIpc(): void {
   handle('host', 'fs:write', (_e, h: number, d: Uint8Array) => files.write(h, d));
   handle('host', 'fs:close', (_e, h: number, c: boolean) => files.close(h, c));
 
+  for (const r of ['host', 'viewer'] as const) {
+    handle(r, `${r}:map-port`, (_e, ip: string, port: number) => (store.data.settings.upnp && !store.data.settings.forceRelay ? mapPort(String(ip), port) : null));
+    listen(r, `${r}:unmap-port`, (_e, ip: string, port: number) => void unmapPort(String(ip), port));
+  }
+
   handle('app', 'app:state', () => appState());
   handle('app', 'app:update', (_e, s: Partial<Settings>) => update(s));
   handle('app', 'app:set-server', (_e, u: string) => setServer(u));
@@ -398,6 +404,9 @@ else {
   app.on('activate', showMain);
   app.on('window-all-closed', () => { if (process.platform === 'linux' && !main) app.quit(); });
   app.on('before-quit', () => { quitting = true; host?.webContents.send('host:kick', '*'); });
+  // Do not leave open ports behind on the router.
+  let closed = false;
+  app.on('will-quit', (e) => { if (closed) return; e.preventDefault(); closed = true; void Promise.race([unmapAll(), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.quit()); });
   void app.whenReady().then(async () => {
     store = new Store();
     input = new InputController(await createInjector());

@@ -85,7 +85,7 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
     });
     st.touchMode = touch;
     const s = ses.current = new ViewerSession({
-      server: launch.server, auth: launch.auth, id: launch.id, name: launch.name, os: platformName(), forceRelay: launch.forceRelay,
+      server: launch.server, auth: launch.auth, id: launch.id, name: launch.name, os: platformName(), forceRelay: launch.forceRelay, ports: launch.upnp ? window.desk?.viewer?.ports : undefined,
       password: launch.password, hostPub: guest ? undefined : recents().find((r) => r.id === launch.id)?.hostPub,
     }, {
       phase: (p, code, retry, detail) => {

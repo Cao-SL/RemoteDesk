@@ -7,8 +7,8 @@ import { MAX_CLIP } from '../../shared/protocol.ts';
 import type { HostInfo, InputMsg, Quality, ServerError, Shortcut, Signal, ToHost, ToViewer } from '../../shared/protocol.ts';
 import { FileClient } from './files.ts';
 import { canUseIdentity, loadIdentity } from './keystore.ts';
-import { openChannels, sendJson } from './rtc.ts';
-import type { Channels } from './rtc.ts';
+import { mappedCandidates, openChannels, sendJson } from './rtc.ts';
+import type { Channels, PortMapper } from './rtc.ts';
 import { SignalError, Signaling } from './signaling.ts';
 import type { Pipe } from './signaling.ts';
 
@@ -25,6 +25,8 @@ export interface ViewerOptions {
   password?: string;
   /** Pinned host key from an earlier "trust this device". */
   hostPub?: string;
+  /** Desktop app only: opens a port on the router while connected. */
+  ports?: PortMapper;
 }
 
 export interface ViewerEvents {
@@ -54,7 +56,7 @@ export class ViewerSession {
   #resume: { rid: string; secret: Uint8Array } | null = null;
   #gen = 0; #seq = 0; #closed = false; #everLive = false; #busy = false;
   #view: Extract<ToHost, { t: 'view' }> = { t: 'view', quality: 'balanced', fps: 60, maxW: 1920, maxH: 1080 };
-  #audio = true;
+  #audio = true; #ports = mappedCandidates(undefined, () => {});
   #poll?: ReturnType<typeof setInterval>; #watch?: ReturnType<typeof setTimeout>;
   #prev = { bytes: 0, at: 0, lost: 0, recv: 0 };
   #online = () => { this.#sig?.kick(); if (this.phase === 'connected' || this.phase === 'reconnecting') this.#restartIce(); };
@@ -173,7 +175,8 @@ export class ViewerSession {
       stream.addTrack(e.track);
       this.#ev.stream(stream);
     };
-    pc.onicecandidate = (e) => { if (e.candidate) this.#signal({ t: 'cand', c: e.candidate.toJSON() }); };
+    this.#ports = mappedCandidates(this.#o.ports, (c) => this.#signal({ t: 'cand', c }));
+    pc.onicecandidate = (e) => { if (e.candidate) { this.#signal({ t: 'cand', c: e.candidate.toJSON() }); this.#ports.seen(e.candidate); } };
     pc.onconnectionstatechange = () => {
       if (pc !== this.#pc) return;
       clearTimeout(this.#watch);
@@ -303,7 +306,7 @@ export class ViewerSession {
   async requestTrust(): Promise<void> { this.#ctl({ t: 'trust', pub: (await loadIdentity('viewer')).pub }); }
 
   #teardown(): void {
-    clearInterval(this.#poll); clearTimeout(this.#watch);
+    clearInterval(this.#poll); clearTimeout(this.#watch); this.#ports.stop();
     const pc = this.#pc, sig = this.#sig;
     this.#pc = null; this.#dc = null; this.#ch = null; this.#pipe = null; this.#sig = null;
     if (pc) { pc.onconnectionstatechange = null; pc.close(); }

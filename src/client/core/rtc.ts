@@ -38,6 +38,27 @@ export function boostStartBitrate(sdp: string, kbps: number): string {
   }).join('');
 }
 
+export interface PortMapper { map(ip: string, port: number): Promise<{ ip: string; port: number } | null>; unmap(ip: string, port: number): void }
+
+/** For every local address of this computer, a second candidate through the port the router opened for it. */
+export function mappedCandidates(m: PortMapper | undefined, send: (c: RTCIceCandidateInit) => void): { seen(c: RTCIceCandidate): void; stop(): void } {
+  const used = new Set<string>();
+  let over = false;
+  return {
+    seen(c) {
+      const ip = c.address ?? '', port = c.port ?? 0, key = `${ip} ${port}`;
+      if (!m || over || c.type !== 'host' || c.protocol !== 'udp' || !/^\d+(\.\d+){3}$/.test(ip) || used.has(key)) return;
+      used.add(key);
+      m.map(ip, port).then((ext) => {
+        if (!ext || over) return;
+        const j = c.toJSON();
+        send({ ...j, candidate: j.candidate!.replace(/^candidate:\S+ (\d) udp \d+ \S+ \d+ typ host/, (_s, comp) => `candidate:9${used.size} ${comp} udp 1694498815 ${ext.ip} ${ext.port} typ srflx raddr ${ip} rport ${port}`) });
+      }, () => {});
+    },
+    stop() { over = true; for (const k of used) { const [ip, port] = k.split(' '); m?.unmap(ip, Number(port)); } used.clear(); },
+  };
+}
+
 export interface EncodePlan { maxBitrate: number; scale: number; fps: number; hint: 'motion' | 'detail'; degrade: RTCDegradationPreference }
 
 export function planEncoding(q: Quality, src: { w: number; h: number }, view: { w: number; h: number }, fps: number): EncodePlan {
