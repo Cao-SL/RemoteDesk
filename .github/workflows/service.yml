@@ -47,8 +47,10 @@ jobs:
           Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='SuiDesk'} -ErrorAction SilentlyContinue | Format-List TimeCreated,Message
       - shell: powershell
         run: |
-          $pw = 'Rd' + -join ((48..57)+(97..122) | Get-Random -Count 12 | % {[char]$_}) + '7Q'
+          # Up to 14 characters, or `net user` asks a question; no capitals, as simulated typing does not press Shift.
+          $pw = 'r-' + (-join ((48..57)+(97..122) | Get-Random -Count 8 | % {[char]$_})) + '7q'
           net user $env:USERNAME $pw | Out-Null
+          if ($LASTEXITCODE) { throw 'password not set' }
           "::add-mask::$pw"
           "WIN_PASSWORD=$pw" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: node test/net/${{ matrix.part }}.ts
