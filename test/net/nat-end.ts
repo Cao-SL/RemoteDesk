@@ -44,10 +44,9 @@ async function host(): Promise<void> {
 
 async function viewer(): Promise<void> {
   const status = () => JSON.parse(readFileSync(statusFile, 'utf8')) as HostStatus;
-  const browser = await chromium.launch({ channel: 'chrome' });
+  // Browsers hide local addresses from the other side, the desktop app does not; IPv6 needs both ends to know them.
+  const browser = await chromium.launch({ channel: 'chrome', args: mode === 'v6' ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : [] });
   const { user: page } = await createAccounts(browser, url + readFileSync(join(dir, 'setup'), 'utf8').trim(), 'nat');
-  // Browsers hide local addresses from pages without this permission; the desktop app does not, and IPv6 needs both ends to know them.
-  if (mode === 'v6') await page.context().grantPermissions(['microphone'], { origin: url });
   writeFileSync(join(dir, 'account'), '');
   const h = await until('host online', status, 60_000);
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log('[viewer]', m.text()); });

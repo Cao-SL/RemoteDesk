@@ -63,15 +63,20 @@ function discover(ip: string): Promise<URL[]> {
     });
   });
 }
+const note = (s: string) => console.error(`router: ${s}`);
+
 async function findGateway(ip: string): Promise<Gateway | null> {
-  for (const u of await discover(ip)) {
+  const list = await discover(ip);
+  if (!list.length) note('no answer to UPnP');
+  for (const u of list) {
     try {
       const c = controlUrl((await request(u)).text, u);
       if (!c) continue;
       const external = /<NewExternalIPAddress>\s*([\d.]+)/.exec((await soap(c, 'GetExternalIPAddress', [])).text)?.[1] ?? '';
       // Behind another NAT of the provider an open port on this router leads nowhere.
       if (isIPv4(external) && isPublicV4(external)) return { ...c, external };
-    } catch {}
+      note(`has no public address itself (${external || 'unknown'})`);
+    } catch (e) { note((e as Error).message); }
   }
   return null;
 }
@@ -98,7 +103,8 @@ export async function mapPort(ip: string, port: number): Promise<{ ip: string; p
       const gw = await g.gw;
       if (!gw) return null;
       for (const ext of [port, randomInt(20_000, 60_000), randomInt(20_000, 60_000)]) {
-        if (!(await add(gw, ip, port, ext)).ok) continue;
+        const r = await add(gw, ip, port, ext);
+        if (!r.ok) { note(`refused to open a port (${r.code})`); continue; }
         const timer = setInterval(() => void add(gw, ip, port, ext).catch(() => {}), (LEASE_S / 2) * 1000);
         return { gw, ext, ip, port, timer };
       }

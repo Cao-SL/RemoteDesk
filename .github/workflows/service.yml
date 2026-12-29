@@ -24,7 +24,8 @@ jobs:
       - run: npx install-electron
       - run: npm run build
       # The test drives the real program, which released versions do not allow.
-      - run: npx electron-builder --win nsis -c.electronFuses.enableNodeCliInspectArguments=true -c.compression=store
+      - shell: bash # PowerShell would split these options at the dots
+        run: npx electron-builder --win nsis -c.electronFuses.enableNodeCliInspectArguments=true -c.compression=store
       - shell: powershell
         run: |
           $p = Start-Process -FilePath (Get-ChildItem release\SuiDesk-Setup-*.exe).FullName -ArgumentList '/S' -Wait -PassThru
