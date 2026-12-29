@@ -3,7 +3,7 @@ name: picture
 on:
   workflow_dispatch:
   push:
-    paths: [test/net/picture.ts, src/client/core/**, .github/workflows/picture.yml]
+    paths: [test/net/picture.ts, test/local/capture.cjs, src/client/core/**, .github/workflows/picture.yml]
 permissions:
   contents: read
 concurrency:
@@ -12,6 +12,25 @@ concurrency:
 env:
   SUIDESK_NET_TEST: "1"
 jobs:
+  # Pictures per second out of the screen capture itself, for a few Chromium settings.
+  capture:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npx install-electron && npm run build
+      - shell: powershell
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - shell: bash
+        run: |
+          run() { n=$1; shift; node_modules/electron/dist/electron.exe test/local/capture.cjs --name=$n "$@" 2>&1 | grep -E "^$n|Error" | sed 's/^/::notice::CAPTURE /'; }
+          for i in 1 2; do
+            run default; run cpu100 --webrtc-max-cpu-consumption-percentage=100
+            run dxgi100 --disable-features=AllowWgcScreenCapturer,AllowWgcDesktopCapturer --webrtc-max-cpu-consumption-percentage=100
+            run wgc100 --enable-features=AllowWgcScreenCapturer --webrtc-max-cpu-consumption-percentage=100
+          done
   far:
     strategy:
       fail-fast: false
