@@ -9,6 +9,7 @@ import { parseInput, parseToHost, safeLabel } from '../../shared/protocol.ts';
 import type { DisplayInfo, Permissions, Quality, Signal, ToViewer } from '../../shared/protocol.ts';
 import { Feed } from './feed.ts';
 import { serveFiles } from './files.ts';
+import { ImageLink } from './images.ts';
 import { boostStartBitrate, mappedCandidates, openChannels, planEncoding, preferredCodecs, sendJson } from './rtc.ts';
 import type { Channels } from './rtc.ts';
 import { Signaling } from './signaling.ts';
@@ -82,6 +83,7 @@ export class HostEngine {
   #sessions = new Map<string, HostSession>();
   #lock = new Lockout();
   #handshakes = 0;
+  #hiders = new Set<string>();
 
   constructor(desk: DeskHost, identity: Identity) {
     this.desk = desk; this.#identity = identity; this.capture = new Capture(desk);
@@ -99,13 +101,14 @@ export class HostEngine {
       const feed = c.feed !== this.cfg.feed;
       const renamed = c.settings.deviceName !== this.cfg.settings.deviceName;
       this.cfg = c;
-      for (const s of this.#sessions.values()) { if (s.pub && lostTrust.includes(s.pub)) s.end('已取消信任'); else s.syncPerms(); if (feed) s.feedChanged(); }
+      for (const s of this.#sessions.values()) { if (s.pub && lostTrust.includes(s.pub)) s.end('已取消信任'); else s.syncPerms(); if (feed) s.feedChanged(); if (!s.mayHide) this.hide(s.sid, false); }
       this.#sync();
       if (renamed && this.#sig?.ready) this.#sig.call('rename', { name: c.settings.deviceName }).catch(() => {});
     });
     this.desk.on('kick', (sid) => { for (const s of [...this.#sessions.values()]) if (sid === '*' || s.sid === sid) s.end('对方已断开连接'); });
     this.desk.on('displays', (d) => { this.displays = d; for (const s of this.#sessions.values()) s.displaysChanged(); });
-    this.desk.on('clipboard', (text) => { for (const s of this.#sessions.values()) if (s.live && s.perms.clipboard) s.send({ t: 'clip', text }); });
+    this.desk.on('clipboard', (text) => { for (const s of this.#sessions.values()) if (s.live && s.perms.clipboard) { s.send({ t: 'clip', text }); s.images?.forget(); } });
+    this.desk.on('image', (d) => { for (const s of this.#sessions.values()) if (s.live) void s.images?.send(d); });
     this.desk.on('local-active', (on) => { for (const s of this.#sessions.values()) s.send({ t: 'local-active', on }); });
     this.desk.on('cursor', (c) => { for (const s of this.#sessions.values()) if (s.display === c.display) s.send({ t: 'cur', x: c.x, y: c.y }); });
     this.desk.on('blocked', (reason) => { if (reason) for (const s of this.#sessions.values()) s.send({ t: 'blocked', reason }); });
@@ -128,12 +131,16 @@ export class HostEngine {
       onState: (st, id) => {
         if (sig !== this.#sig) return;
         if (id) this.id = id;
-        if (st === 'ready') sig.call('devices', {}).then((l) => this.#known(l), () => {});
+        if (st === 'ready') {
+          sig.call('devices', {}).then((l) => this.#known(l), () => {});
+          this.desk.macs().then((macs) => sig.call('macs', { macs })).catch(() => {}); // servers before 1.3 refuse this
+        }
         if (st === 'need-login' || st === 'disabled') this.#endAll('对方的账号已停用或退出登录');
         this.desk.status(st === 'ready' ? 'online' : st === 'need-login' || st === 'disabled' || st === 'replaced' ? st : st === 'stopped' ? 'error' : 'connecting', this.id);
       },
       onIncoming: (p) => { void this.#incoming(p); },
       onDevices: (l) => this.#known(l),
+      onWake: (macs) => this.desk.wake(macs),
     });
     this.#sig = sig;
     sig.start();
@@ -194,6 +201,17 @@ export class HostEngine {
     try { await s.run(); } catch (e) { console.error(e); s.end('连接失败'); }
   }
 
+  /** The monitors stay black as long as one of the sessions that asked for it is there. */
+  hide(sid: string, on: boolean): void {
+    const was = this.#hiders.size > 0;
+    on ? this.#hiders.add(sid) : this.#hiders.delete(sid);
+    const now = this.#hiders.size > 0;
+    if (now === was) return;
+    this.desk.hide(now);
+    for (const s of this.#sessions.values()) if (s.mayHide) s.send({ t: 'hidden', on: now });
+  }
+  get hidden(): boolean { return this.#hiders.size > 0; }
+
   /** While nobody is signed in there is no one whose files or clipboard could be shared. */
   perms(): Permissions { const p = this.cfg.settings.perms; return this.cfg.machine ? { control: p.control, clipboard: false, files: false, audio: false } : { ...p }; }
   hostPub(): Promise<string> { return Promise.resolve(this.#identity.pub); }
@@ -201,6 +219,7 @@ export class HostEngine {
 
   ended(s: HostSession, graceful: boolean): void {
     if (!this.#sessions.delete(s.sid)) return;
+    this.hide(s.sid, false);
     const r = this.resumes.get(s.rid);
     if (r) { if (graceful) this.resumes.delete(s.rid); else r.until = Date.now() + RESUME_MS; }
     for (const [k, v] of this.resumes) if (v.until < Date.now()) this.resumes.delete(k);
@@ -217,6 +236,7 @@ class HostSession {
   perms: Permissions;
   display: string;
   summary: HostSessionInfo;
+  images: ImageLink | null = null;
   #e: HostEngine; #p: Pipe; #ch: HostAuth['channel'];
   #pc!: RTCPeerConnection; #dc!: Channels;
   #video!: RTCRtpSender; #audio!: RTCRtpSender;
@@ -234,6 +254,9 @@ class HostSession {
     this.display = (e.displays.find((d) => d.primary) ?? e.displays[0])?.id ?? '';
     this.summary = { sid: p.sid, name: auth.peer.name, os: auth.peer.os, ip: p.ip, since: Date.now(), kind };
   }
+
+  /** Never for helpers or the temporary password: hiding what happens is just what a fraudster on the phone would want. */
+  get mayHide(): boolean { return this.#e.cfg.hide && !this.#p.guest && this.perms.control && (this.kind === 'perm' || this.kind === 'trust'); }
 
   send(m: ToViewer): void { if (this.#dc) sendJson(this.#dc.ctl, m); }
   #signal(m: Signal): void { if (!this.#p.closed) this.#p.send(this.#ch.seal(m)); }
@@ -381,15 +404,16 @@ class HostSession {
   }
 
   #wire(): void {
-    const { ctl, input, move, file } = this.#dc, desk = this.#e.desk;
+    const { ctl, input, move, file, image } = this.#dc, desk = this.#e.desk;
     ctl.onopen = () => {
       const secret = random(32);
       this.#e.resumes.set(this.rid, { secret, kind: this.kind, until: Number.MAX_SAFE_INTEGER });
       const s = this.#e.cfg.settings;
       this.send({
         t: 'info', resume: `${this.rid}.${b64(secret)}`, name: safeLabel(s.deviceName), platform: window.desk!.platform,
-        displays: this.#e.displays, display: this.display, perms: this.perms, elevated: this.#e.cfg.elevated, cad: this.#e.cfg.cad,
+        displays: this.#e.displays, display: this.display, perms: this.perms, elevated: this.#e.cfg.elevated, cad: this.#e.cfg.cad, hide: this.mayHide,
       });
+      if (this.#e.hidden && this.mayHide) this.send({ t: 'hidden', on: true });
     };
     ctl.onmessage = (e) => this.#onCtl(e.data);
     const onInput = (e: MessageEvent) => {
@@ -400,6 +424,7 @@ class HostSession {
       desk.input(this.sid, this.display, m);
     };
     input.onmessage = onInput; move.onmessage = onInput;
+    this.images = new ImageLink(image, () => this.perms.clipboard && !this.#done, (d) => desk.setImage(d));
     this.#stopFiles = serveFiles(file, desk.fs, () => this.perms.files && !this.#done, (what) => desk.log({ event: 'connect', name: this.summary.name, ip: this.summary.ip, detail: what }));
   }
 
@@ -415,7 +440,8 @@ class HostSession {
         this.display = m.id;
         void this.#source().then(() => this.send({ t: 'displays', displays: this.#e.displays, display: this.display }));
         return;
-      case 'clip': if (this.perms.clipboard) desk.setClipboard(m.text); return;
+      case 'clip': if (this.perms.clipboard) { desk.setClipboard(m.text); this.images?.forget(); } return;
+      case 'hide': if (!m.on || this.mayHide) this.#e.hide(this.sid, m.on); return;
       case 'shortcut': if (this.perms.control) desk.shortcut(m.k); return;
       case 'audio': this.#soundOn = m.on; void this.#applySound(); return;
       case 'trust': void this.#trust(m.pub); return;
@@ -444,7 +470,7 @@ class HostSession {
     clearTimeout(this.#grace);
     this.#signal({ t: 'bye', reason });
     this.send({ t: 'bye', reason });
-    this.#stopFiles(); this.#ports.stop();
+    this.#stopFiles(); this.images?.stop(); this.#ports.stop();
     this.#track?.stop(); this.#sound?.stop();
     if (this.#held) this.#e.capture.release(this.#held);
     setTimeout(() => this.#p.close(graceful), 300);

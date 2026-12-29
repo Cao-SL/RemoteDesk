@@ -18,7 +18,7 @@ SRV=45.0.2.10 PORT=8443 ME=$(id -un)
 ns() { local n=$1; shift; sudo ip netns exec "$n" "$@"; }
 user() { local n=$1; shift; ns "$n" sudo -u "$ME" env PATH="$PATH" HOME="$HOME" GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" SUIDESK_NET_TEST=1 NAT_MODE="$MODE" NAT_DIR="$OUT" NAT_SHOTS="$SHOTS" NAT_URL="https://$SRV:$PORT" PICTURE_LAB="${PICTURE_LAB:-}" HOST_TRIALS="${HOST_TRIALS:-}" VIEWER_TRIALS="${VIEWER_TRIALS:-}" SCREEN="${SCREEN:-1280x800}" "$@"; }
 ALL="sd-net sd-srv sd-ra sd-rb sd-a sd-b"
-cleanup() { touch "$OUT/done"; sleep 1; if [ "$MODE" = upnp ]; then echo '--- router'; tail -n 25 "$SHOTS/upnp.log"; ns sd-ra iptables -t nat -S MINIUPNPD; ns sd-ra ss -lntu; fi 2>&1 | cut -c1-200 || true; for n in $ALL; do sudo ip netns pids "$n" 2>/dev/null | xargs -r sudo kill 2>/dev/null || true; sudo ip netns del "$n" 2>/dev/null || true; done; }
+cleanup() { touch "$OUT/done"; sleep 1; if [ "$MODE" = upnp ]; then echo '--- router'; tail -n 25 "$SHOTS/upnp.log"; ns sd-ra nft list table inet filter; ns sd-ra ss -lntu; fi 2>&1 | cut -c1-200 || true; for n in $ALL; do sudo ip netns pids "$n" 2>/dev/null | xargs -r sudo kill 2>/dev/null || true; sudo ip netns del "$n" 2>/dev/null || true; done; }
 trap cleanup EXIT
 
 for n in $ALL; do sudo ip netns add "$n"; ns "$n" ip link set lo up; done
@@ -52,9 +52,17 @@ lan() {
 lan sd-ra sd-a 192.168.11; lan sd-rb sd-b 192.168.12
 
 if [ "$MODE" = upnp ]; then # what a home router with UPnP switched on does
-  ns sd-ra iptables -t nat -N MINIUPNPD; ns sd-ra iptables -t nat -A PREROUTING -i wan -j MINIUPNPD
-  ns sd-ra iptables -t nat -N MINIUPNPD-POSTROUTING; ns sd-ra iptables -t nat -I POSTROUTING -o wan -j MINIUPNPD-POSTROUTING
-  ns sd-ra iptables -N MINIUPNPD; ns sd-ra iptables -I FORWARD -i wan ! -o wan -j MINIUPNPD
+  ns sd-ra nft -f - <<'NFT'
+table inet filter {
+  chain miniupnpd { }
+  chain prerouting_miniupnpd { }
+  chain postrouting_miniupnpd { }
+  chain fwd { type filter hook forward priority 0; policy accept; iifname "wan" jump miniupnpd; }
+  chain pre { type nat hook prerouting priority -101; iifname "wan" jump prerouting_miniupnpd; }
+  chain post { type nat hook postrouting priority 99; oifname "wan" jump postrouting_miniupnpd; }
+}
+NFT
+  ns sd-ra iptables -A FORWARD -i wan -o lan -m conntrack --ctstate DNAT -j ACCEPT
   printf '%s\n' ext_ifname=wan listening_ip=lan enable_natpmp=no enable_upnp=yes secure_mode=yes system_uptime=yes uuid=00000000-0000-4000-8000-000000000001 'allow 1024-65535 192.168.11.0/24 1024-65535' 'deny 0-65535 0.0.0.0/0 0-65535' > "$OUT/upnp.conf"
   ns sd-ra "$(command -v miniupnpd || echo /usr/sbin/miniupnpd)" -d -f "$OUT/upnp.conf" -P "$OUT/upnp.pid" > "$SHOTS/upnp.log" 2>&1 &
 fi
@@ -79,4 +87,6 @@ if ns sd-b ping -c1 -W1 192.168.11.2 >/dev/null 2>&1; then echo 'the two private
 mkdir -p "$HOME/Downloads"
 END=test/net/nat-end.ts; [ "$MODE" = far ] && END=test/net/picture.ts
 user sd-a xvfb-run -a -s "-screen 0 ${SCREEN:-1280x800}x24" node $END host &
-user sd-b node $END viewer
+# The desktop app needs a screen on this end too.
+SCREEN2=(); [ "$MODE" = v6 ] && SCREEN2=(xvfb-run -a -s '-screen 0 1280x800x24')
+user sd-b "${SCREEN2[@]}" node $END viewer

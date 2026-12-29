@@ -17,7 +17,7 @@ test('five wrong guesses lock the host even though the temporary password rotate
   const settings = { server: '', token: 'stub', user: '', allowRemote: true, tempPassword: true, confirm: false, perms: {} };
   const cfg = () => ({ settings, secrets: { temp, perm }, trusted: [] });
   const desk: any = {
-    ready: async () => cfg(), displays: async () => [], on: (k: string, f: any) => { on[k] = f; }, status() {}, log() {}, sessions() {},
+    ready: async () => cfg(), displays: async () => [], on: (k: string, f: any) => { on[k] = f; }, status() {}, log() {}, sessions() {}, macs: async () => [],
     passwordFailed: (n: number) => { if (n % 5 === 0) { rotations++; temp = b64(new Uint8Array(32).fill(rotations)); on.config(cfg()); } },
   };
   const e: any = new HostEngine(desk, await identityFrom(await createKeyPair()));

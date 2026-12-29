@@ -20,14 +20,20 @@ async function until<T>(what: string, fn: () => Promise<T | false | null | undef
   throw new Error(`timeout: ${what}${last ? ` (${last})` : ''}`);
 }
 
-async function host(): Promise<void> {
+/** The desktop app on this end, connected to our server like a user would do it. */
+async function desktop(tag: string) {
   const app = await _electron.launch({ args: ['.'], env: { ...process.env, SUIDESK_PROFILE: mkdtempSync(join(tmpdir(), 'suidesk-nat-')) } as Record<string, string> });
-  app.process().stderr?.on('data', (d) => { for (const l of String(d).split('\n')) if (l.trim() && !l.includes('dbus')) console.log('[host]', l); });
+  app.process().stderr?.on('data', (d) => { for (const l of String(d).split('\n')) if (l.trim() && !l.includes('dbus')) console.log(`[${tag}]`, l); });
   const home = await until('home window', () => app.windows().find((w) => w.url().includes('index.html')));
   // Accept the self-signed certificate the way a user would, through the real prompt.
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof dialog.showMessageBox; });
   const err = await home.evaluate(async (u) => { await window.desk!.app!.update({ rotateAfterSession: false }); return window.desk!.app!.setServer(u); }, url);
   if (err) throw new Error(err);
+  return { app, home };
+}
+
+async function host(): Promise<void> {
+  const { app, home } = await desktop('host');
   await until('account', () => existsSync(join(dir, 'account')), 60_000);
   await signInDesktop(home, 'nat');
   while (!existsSync(join(dir, 'done'))) {
@@ -44,11 +50,17 @@ async function host(): Promise<void> {
 
 async function viewer(): Promise<void> {
   const status = () => JSON.parse(readFileSync(statusFile, 'utf8')) as HostStatus;
-  // Browsers hide local addresses from the other side, the desktop app does not; IPv6 needs both ends to know them.
-  const browser = await chromium.launch({ channel: 'chrome', args: mode === 'v6' ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : [] });
-  const { user: page } = await createAccounts(browser, url + readFileSync(join(dir, 'setup'), 'utf8').trim(), 'nat');
+  const browser = await chromium.launch({ channel: 'chrome' });
+  let { user: page } = await createAccounts(browser, url + readFileSync(join(dir, 'setup'), 'utf8').trim(), 'nat');
   writeFileSync(join(dir, 'account'), '');
   const h = await until('host online', status, 60_000);
+  // Browsers hide their addresses from the other side; from the desktop app IPv6 has to work.
+  const own = mode === 'v6' ? await desktop('viewer') : null;
+  if (own) {
+    await signInDesktop(own.home, 'nat');
+    await own.home.evaluate((a) => { localStorage.setItem('suidesk.stats', 'true'); window.desk!.app!.openViewer(a.id, a.password); }, h);
+    page = await until('viewer window', () => own.app.windows().find((w) => w !== own.home && w.url().includes('index.html')));
+  }
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) console.log('[viewer]', m.text()); });
   const pass = (s: string) => console.log(`${process.env.GITHUB_ACTIONS ? '::notice::' : ''}PASS ${mode}: ${s}`);
   /** Moving the mouse here must move the real pointer over there: proves picture geometry, input channel and injection. */
@@ -62,10 +74,12 @@ async function viewer(): Promise<void> {
     }, 15_000);
   };
   try {
-    await page.evaluate(() => localStorage.setItem('suidesk.stats', 'true'));
-    await page.reload();
-    await page.locator('button.item:not([disabled])').first().click();
-    await page.getByLabel('密码', { exact: true }).fill(h.password); await page.getByRole('button', { name: '连接', exact: true }).click();
+    if (!own) {
+      await page.evaluate(() => localStorage.setItem('suidesk.stats', 'true'));
+      await page.reload();
+      await page.locator('button.item:not([disabled])').first().click();
+      await page.getByLabel('密码', { exact: true }).fill(h.password); await page.getByRole('button', { name: '连接', exact: true }).click();
+    }
     await until('picture', () => page.evaluate(() => (document.querySelector('video')?.videoWidth ?? 0) > 0));
     const want = ['cone', 'upnp', 'v6'].includes(mode) ? 'P2P 直连' : '服务器中转';
     const route = async () => { const t = (await page.innerText('.stats')).replace(/\s+/g, ' '); return t.includes(want) && (mode !== 'noudp' || t.includes('TCP')) ? t : null; };
@@ -73,6 +87,8 @@ async function viewer(): Promise<void> {
     if (want !== 'P2P 直连') { await sleep(5000); if (!(await route())) throw new Error('route did not stay on the relay'); }
     await pointer(0.25, 0.75); await pointer(0.75, 0.4);
     pass('remote pointer follows');
+
+    if (own) { await page.getByLabel('断开连接').click(); await until('session gone on the host', () => status().sessions === 0); pass('disconnect'); return; }
 
     // There and back again, compared byte for byte.
     const name = `suidesk-${mode}.bin`, body = randomBytes(20_000_000), sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
@@ -105,14 +121,14 @@ async function viewer(): Promise<void> {
 
     await page.getByLabel('断开连接').click();
     await until('session gone on the host', () => status().sessions === 0);
-    if (mode === 'upnp') await until('port closed again', () => !execFileSync('sudo', ['ip', 'netns', 'exec', 'sd-ra', 'iptables', '-t', 'nat', '-S', 'MINIUPNPD']).toString().includes('DNAT'));
+    if (mode === 'upnp') await until('port closed again', () => !/\bdnat\b/.test(execFileSync('sudo', ['ip', 'netns', 'exec', 'sd-ra', 'nft', 'list', 'table', 'inet', 'filter']).toString()));
     pass('disconnect');
   } catch (e) {
     await page.screenshot({ path: join(shots, `${mode}.png`) }).catch(() => {});
     console.log('[viewer page]', (await page.innerText('body').catch(() => '')).slice(0, 500));
     console.log('[host status]', { ...status(), password: '***' });
     throw e;
-  } finally { await browser.close(); }
+  } finally { await browser.close(); await own?.app.close().catch(() => {}); }
 }
 
 (process.argv[2] === 'host' ? host() : viewer()).then(() => process.exit(0), (e) => { console.error('FAIL', process.argv[2], e); process.exit(1); });

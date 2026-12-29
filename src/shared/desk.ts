@@ -18,6 +18,10 @@ export interface Settings {
   /** Ask the router to open a port while a connection lasts. */
   upnp: boolean;
   autoStart: boolean;
+  /** Install new versions by itself while nobody uses the computer. */
+  autoUpdate: boolean;
+  /** Whoever connects with the permanent password or as a trusted device may black out the monitors here. */
+  allowHide: boolean;
   perms: Permissions;
 }
 
@@ -37,7 +41,9 @@ export interface AppState {
   sessions: HostSessionInfo[]; trusted: TrustedDevice[];
   /** The Windows service is there; `unattended`: also reachable while nobody is signed in. */
   service: boolean; unattended: boolean; ownKey: boolean;
+  update: UpdateState;
 }
+export interface UpdateState { step: 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'failed'; version?: string; progress?: number; error?: string; checked?: number }
 
 export interface HostSecrets { temp: string | null; perm: string | null }
 
@@ -49,6 +55,7 @@ export interface FsListing { path: string; parent: string | null; entries: FsEnt
 export interface HostEvents {
   config: HostConfig;
   clipboard: string;
+  image: Uint8Array<ArrayBuffer>;
   kick: string;
   'local-active': boolean;
   cursor: { display: string; x: number; y: number };
@@ -65,6 +72,8 @@ export interface HostConfig {
   machine: boolean;
   /** Ctrl+Alt+Del can be sent. */
   cad: boolean; elevated: boolean;
+  /** Monitors can be blacked out without affecting the picture that is sent. */
+  hide: boolean;
 }
 /** Part of the screen that changed, as RGBA. */
 export interface FeedFrame { w: number; h: number; x: number; y: number; rw: number; rh: number; data: Uint8Array<ArrayBuffer> }
@@ -93,6 +102,10 @@ export interface DeskHost {
   shortcut(k: Shortcut): void;
   releaseInput(sid: string): void;
   setClipboard(text: string): void;
+  setImage(png: Uint8Array): void;
+  hide(on: boolean): void;
+  macs(): Promise<string[]>;
+  wake(macs: string[]): void;
   fs: {
     list(path: string): Promise<FsListing>;
     openRead(path: string): Promise<{ h: number; name: string; size: number }>;
@@ -112,6 +125,8 @@ export interface DeskApp {
   /** Empty strings sign out. */
   setLogin(token: string, user: string): Promise<void>;
   setPermanent(password: string | null): Promise<string | null>;
+  checkUpdate(): Promise<void>;
+  installUpdate(): void;
   /** Turns reachability before sign-in on (with a new permanent password) or off. Resolves to an error text or null. */
   setUnattended(password: string | null): Promise<string | null>;
   rotate(): void;
@@ -129,6 +144,9 @@ export interface DeskViewer {
   readClipboard(): Promise<string>;
   writeClipboard(t: string): void;
   onClipboard(fn: (t: string) => void): void;
+  readImage(): Promise<Uint8Array<ArrayBuffer> | null>;
+  writeImage(png: Uint8Array): void;
+  onImage(fn: (png: Uint8Array<ArrayBuffer>) => void): void;
 }
 
 export interface DeskBar { onSessions(fn: (l: HostSessionInfo[]) => void): void; kickAll(): void; resize(w: number, h: number): void }

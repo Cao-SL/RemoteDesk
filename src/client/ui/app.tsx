@@ -125,13 +125,26 @@ function Security({ s }: { s: AppState }) {
         </section>
         <section class="card"><h2>允许对方</h2>
           <Toggle label="操作鼠标和键盘" on={p.control} set={(v) => set({ perms: { ...p, control: v } })} />
-          <Toggle label="同步剪贴板文字" on={p.clipboard} set={(v) => set({ perms: { ...p, clipboard: v } })} />
+          <Toggle label="同步剪贴板文字和图片" on={p.clipboard} set={(v) => set({ perms: { ...p, clipboard: v } })} />
           <Toggle label="浏览和传输文件" on={p.files} set={(v) => set({ perms: { ...p, files: v } })} />
           <Toggle label="收听系统声音" on={p.audio} set={(v) => set({ perms: { ...p, audio: v } })} />
+          {s.platform === 'win32' && <Toggle label="隐藏本机屏幕内容" hint="只限用永久密码或信任的设备连接时，临时密码和扫码协助不能使用" on={s.settings.allowHide} set={(v) => set({ allowHide: v })} />}
         </section>
       </div>
     </div>
   );
+}
+
+function updateText({ update: u, platform }: AppState): string {
+  if (platform !== 'win32') return '这个系统暂不支持自动更新';
+  switch (u.step) {
+    case 'available': return `有新版本 ${u.version}，请向管理员要安装包`;
+    case 'downloading': return `正在下载 ${u.version}：${Math.floor((u.progress ?? 0) * 100)}%`;
+    case 'ready': return `${u.version} 已下载，空闲时自动安装`;
+    case 'installing': return '正在更新，随控会自动重新打开';
+    case 'failed': return `检查更新失败：${u.error}`;
+    default: return u.checked ? '已是最新版本' : '';
+  }
 }
 
 function Unattended({ s }: { s: AppState }) {
@@ -165,7 +178,12 @@ function General({ s, acc }: { s: AppState; acc: Account }) {
           <Toggle label="自动开放路由器端口" hint="连接期间让路由器临时放行一个端口，更容易直连，断开后收回" on={s.settings.upnp && !s.settings.forceRelay} disabled={s.settings.forceRelay} set={(v) => a.update({ upnp: v })} />
           {s.platform === 'win32' && <div class="row"><span class="grow"><span>管理员窗口和锁屏</span><small>{s.service ? '可以操作' : s.elevated ? '可操作管理员窗口，锁屏需要安装版' : '未启用，无法操作任务管理器等管理员窗口'}</small></span>{!s.elevated && <button onClick={() => a.relaunchElevated()}>以管理员身份重启</button>}</div>}
         </section>
-        <p class="hint center">{APP_NAME} {s.version}</p>
+        <section class="card"><h2>版本</h2>
+          <div class="row"><span class="grow"><span>{APP_NAME} {s.version}</span><small role="status">{updateText(s)}</small></span>
+            {s.update.step === 'ready' ? <button class="primary" onClick={() => { if (!s.sessions.length || confirm('更新会断开正在进行的远程连接，继续？')) a.installUpdate(); }}>立即更新</button>
+              : <button disabled={['downloading', 'installing'].includes(s.update.step)} onClick={() => void a.checkUpdate()}>检查更新</button>}</div>
+          {s.platform === 'win32' && <Toggle label="自动更新" hint="电脑空闲且没有远程连接时安装" on={s.settings.autoUpdate} disabled={!s.service} set={(v) => a.update({ autoUpdate: v })} />}
+        </section>
       </div>
     </div>
   );

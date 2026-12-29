@@ -81,6 +81,7 @@ export interface SignalingOptions {
   onIncoming?(p: Pipe): void;
   onMe?(me: Me): void;
   onDevices?(l: DeviceInfo[]): void;
+  onWake?(macs: string[]): void;
 }
 
 export class SignalError extends Error {
@@ -202,6 +203,7 @@ export class Signaling {
       case 'result': { const c = this.#calls.get(m.n); this.#calls.delete(m.n); c?.res(m.d); return; }
       case 'refused': { const c = this.#calls.get(m.n); this.#calls.delete(m.n); c?.rej(new SignalError(m.code, m.retryAfter)); return; }
       case 'devices': this.#o.onDevices?.(m.list); return;
+      case 'wake': this.#o.onWake?.(m.macs); return;
       case 'registered': return this.#becomeReady(m.id);
       case 'incoming': { const p = new Pipe(this, m.sid, m.ip, m.guest === true); p.device = m.device; this.#pipes.set(m.sid, p); this.#o.onIncoming?.(p); return; }
       case 'connected': {

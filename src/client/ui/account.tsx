@@ -132,6 +132,7 @@ export function MyComputers({ acc, open }: { acc: Account; open: (code: string) 
               <Icon n="pc" /><span class="grow">{d.name}<small>{osLabel(d.os)} · {d.online ? '在线' : `离线，上次在线 ${when(d.seen)}`}</small></span>
               {pinned.has(d.code) && <span class="tag">免密</span>}<i class={`led ${d.online ? 'ok' : ''}`} />
             </button>
+            {d.wake && <button onClick={async () => { try { await acc.call('wake', { id: d.id }); toast('已发送开机指令，约一分钟后上线'); } catch (e) { toast(errText(e)); } }}>开机</button>}
           </li>
         ))}</ul>
       ) : <p class="empty">在其他电脑上安装{APP_NAME}并登录这个账号，就会出现在这里。</p>}

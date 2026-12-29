@@ -1,6 +1,6 @@
 import type { Quality } from '../../shared/protocol.ts';
 
-export interface Channels { ctl: RTCDataChannel; input: RTCDataChannel; move: RTCDataChannel; file: RTCDataChannel }
+export interface Channels { ctl: RTCDataChannel; input: RTCDataChannel; move: RTCDataChannel; file: RTCDataChannel; image: RTCDataChannel }
 
 /** Pre-negotiated channels: both sides create the same ids, so nothing depends on arrival order. */
 export function openChannels(pc: RTCPeerConnection): Channels {
@@ -13,7 +13,7 @@ export function openChannels(pc: RTCPeerConnection): Channels {
     ctl: mk('ctl', 0), input: mk('input', 1),
     // Pointer moves: a late one is worthless, so never retransmit and never block newer ones.
     move: mk('move', 2, { ordered: false, maxRetransmits: 0 }),
-    file: mk('file', 3),
+    file: mk('file', 3), image: mk('image', 4),
   };
 }
 

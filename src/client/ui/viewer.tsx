@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { FileClient } from '../core/files.ts';
+import { asPng } from '../core/images.ts';
 import { pref, recents, remember, unpin } from '../core/recents.ts';
 import { Stage } from '../core/stage.ts';
 import type { TouchMode } from '../core/stage.ts';
@@ -54,7 +55,8 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
   useEffect(() => { const f = () => setNarrow(innerWidth < 560); addEventListener('resize', f); return () => removeEventListener('resize', f); }, []);
   const coarse = useMemo(() => matchMedia('(pointer: coarse)').matches, []);
   const q = useRef(quality); q.current = quality;
-  const lateClip = useRef(''), lastClip = useRef(''), pasted = useRef<((t: string) => void) | null>(null);
+  const [hidden, setHidden] = useState(false);
+  const lateClip = useRef<string | Blob>(''), lastClip = useRef(''), pasted = useRef<((t: string | File) => void) | null>(null);
   /** Sends local clipboard text unless both sides already have it. */
   const shareClip = (t: string): boolean => {
     if (!t || t === lastClip.current) return false;
@@ -62,6 +64,13 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
     ses.current?.sendClipboard(t);
     return true;
   };
+
+  /** Waits until the picture has arrived, so that a paste right after it gets it. */
+  const shareImage = async (b: Blob | Uint8Array<ArrayBuffer>): Promise<boolean> => {
+    const slow = setTimeout(() => toast('正在发送剪贴板里的图片…'), 700);
+    try { lastClip.current = ''; return await ses.current!.sendImage(b instanceof Blob ? await asPng(b) : b); } catch { return false; } finally { clearTimeout(slow); }
+  };
+  const toClipboard = (v: string | Blob) => (typeof v === 'string' ? navigator.clipboard.writeText(v) : navigator.clipboard.write([new ClipboardItem({ 'image/png': v })]));
 
   const sync = () => {
     const st = stage.current;
@@ -79,8 +88,10 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
       onKeyboard: () => setKeys((k) => !k),
       beforePaste: async () => {
         const d = window.desk?.viewer;
-        const t = d ? await d.readClipboard() : await new Promise<string>((res) => { pasted.current = res; setTimeout(() => res(''), 120); });
-        if (shareClip(t)) await new Promise((r) => setTimeout(r, 60)); // clipboard and keys use different channels
+        const t = d ? await d.readClipboard() : await new Promise<string | File>((res) => { pasted.current = res; setTimeout(() => res(''), 120); });
+        if (typeof t !== 'string') await shareImage(t);
+        else if (!t && d) { const i = await d.readImage(); if (i) await shareImage(i); }
+        else if (shareClip(t)) await new Promise((r) => setTimeout(r, 60)); // clipboard and keys use different channels
       },
     });
     st.touchMode = touch;
@@ -108,8 +119,14 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
         const d = window.desk?.viewer;
         if (d) d.writeClipboard(t);
         // Browsers only allow writing from a focused page; keep it for the next tap otherwise.
-        else navigator.clipboard?.writeText(t).catch(() => { lateClip.current = t; });
+        else navigator.clipboard && toClipboard(t).catch(() => { lateClip.current = t; });
       },
+      image: (png) => {
+        lastClip.current = '';
+        const d = window.desk?.viewer, b = new Blob([png], { type: 'image/png' });
+        if (d) d.writeImage(png); else navigator.clipboard && toClipboard(b).catch(() => { lateClip.current = b; });
+      },
+      hidden: setHidden,
       cursor: (x, y) => st.remoteCursor(x, y),
       localActive: setLocal, notice: toast, files: setFiles,
       trusted: (pub) => {
@@ -118,12 +135,17 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
       },
     });
     void s.start();
-    const late = () => { const t = lateClip.current; if (t) { lateClip.current = ''; navigator.clipboard?.writeText(t).catch(() => {}); } };
+    const late = () => { const t = lateClip.current; if (t) { lateClip.current = ''; if (navigator.clipboard) toClipboard(t).catch(() => {}); } };
     const focus = () => { if (!window.desk) navigator.permissions?.query({ name: 'clipboard-read' as PermissionName }).then((p) => { if (p.state === 'granted') navigator.clipboard.readText().then(shareClip).catch(() => {}); }, () => {}); };
-    const paste = (e: ClipboardEvent) => { const t = e.clipboardData?.getData('text/plain'); if (e.target === kb.current) return; if (pasted.current) { pasted.current(t ?? ''); pasted.current = null; } else if (t) shareClip(t); };
+    const paste = (e: ClipboardEvent) => {
+      if (e.target === kb.current) return;
+      const t = e.clipboardData?.getData('text/plain') || [...e.clipboardData?.files ?? []].find((f) => f.type.startsWith('image/')) || '';
+      if (pasted.current) { pasted.current(t); pasted.current = null; } else if (typeof t !== 'string') void shareImage(t); else shareClip(t);
+    };
     const fs = () => { const on = !!document.fullscreenElement; setFull(on); const k = (navigator as any).keyboard; on ? k?.lock?.().catch(() => {}) : k?.unlock?.(); };
     const leave = () => s.close();
     window.desk?.viewer?.onClipboard(shareClip);
+    window.desk?.viewer?.onImage((d) => void shareImage(d));
     window.addEventListener('pointerup', late); window.addEventListener('focus', focus); window.addEventListener('paste', paste);
     document.addEventListener('fullscreenchange', fs); window.addEventListener('pagehide', leave);
     let wake: any;
@@ -174,8 +196,12 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
   const pasteHere = async () => {
     try {
       const t = window.desk?.viewer ? await window.desk.viewer.readClipboard() : await navigator.clipboard.readText();
-      if (!t) { toast('剪贴板里没有文字'); return; }
-      ses.current?.sendClipboard(t);
+      if (t) ses.current?.sendClipboard(t);
+      else {
+        const i = window.desk?.viewer ? await window.desk.viewer.readImage() : await (await navigator.clipboard.read()).find((x) => x.types.includes('image/png'))?.getType('image/png');
+        if (!i) { toast('剪贴板里没有文字或图片'); return; }
+        if (!(await shareImage(i))) { toast('图片没有送达，可能过大或对方版本较旧'); return; }
+      }
       setTimeout(() => stage.current?.tapKey('KeyV', [host?.platform === 'darwin' ? 'MetaLeft' : 'ControlLeft']), 150);
     } catch { toast('浏览器不允许读取剪贴板'); }
   };
@@ -224,6 +250,7 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
           <div class="seg">{QUALITY.map(([k, n, h]) => <button key={k} title={h} aria-pressed={quality === k} onClick={() => setQuality(k)}>{n}</button>)}</div>
           <p class="hint">{QUALITY.find((x) => x[0] === quality)![2]}</p>
           <label class="row"><span class="grow">仅观看，不操作</span><input type="checkbox" class="switch" checked={viewOnly} onChange={(e) => setViewOnly(e.currentTarget.checked)} /></label>
+          {host?.hide && ctl && <label class="row"><span class="grow">隐藏对方屏幕内容<small>对方显示器变黑，你仍能看到画面</small></span><input type="checkbox" class="switch" checked={hidden} onChange={(e) => ses.current?.setHide(e.currentTarget.checked)} /></label>}
           <label class="row"><span class="grow">按原始尺寸显示</span><input type="checkbox" class="switch" checked={actual} onChange={(e) => setActual(e.currentTarget.checked)} /></label>
           <label class="row"><span class="grow">显示连接信息</span><input type="checkbox" class="switch" checked={showStats} onChange={(e) => setShowStats(e.currentTarget.checked)} /></label>
           {!coarse && ctl && <button class="item" onClick={() => { setPanel(''); stage.current?.lockPointer(); toast('已锁定鼠标，按 Esc 退出'); }}><Icon n="mouse" /><span class="grow">游戏鼠标<small>锁定指针，发送相对移动</small></span></button>}

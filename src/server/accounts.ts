@@ -26,7 +26,7 @@ export interface User extends Limits {
   used: { m: string; b: number };
 }
 /** One signed-in installation. Only a hash of its token is kept, so a leaked file does not let anyone in. */
-export interface Device { id: string; user: string; h: string; name: string; os: string; kind: DeviceKind; code: string; seen: number; created: number }
+export interface Device { id: string; user: string; h: string; name: string; os: string; kind: DeviceKind; code: string; seen: number; created: number; macs?: string[] }
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -207,6 +207,10 @@ export class Accounts {
     return gone;
   }
   rename(d: Device, name: unknown): void { d.name = safeLabel(name); this.#dirty(); }
+  setMacs(d: Device, l: unknown): void {
+    const macs = Array.isArray(l) ? [...new Set(l.filter((m): m is string => typeof m === 'string' && /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(m)))].slice(0, 8) : [];
+    if (macs.join() !== (d.macs ?? []).join()) { d.macs = macs; this.#dirty(); }
+  }
   removeDevice(id: string): void { if (this.#devices.delete(id)) this.#dirty(); }
 
   // ---------- administration ----------

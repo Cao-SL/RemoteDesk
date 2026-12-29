@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { MAX_WS_MESSAGE } from '../shared/protocol.ts';
 import type { IceServer } from '../shared/protocol.ts';
+import { UPDATE_FILE } from '../shared/update.ts';
 import { Accounts, createSetup } from './accounts.ts';
 import { Backups } from './backup.ts';
 import { DeviceStore } from './devices.ts';
@@ -144,6 +145,21 @@ function clientIp(req: http.IncomingMessage): string {
   return plainIp(req.socket.remoteAddress ?? '');
 }
 
+/** Installers for signed-in devices only: each one is over 100 MB of traffic. What they may install is decided by the signature, not by this server. */
+const updateDir = resolve(env.UPDATE_DIR || join(dataDir, 'updates'));
+function sendUpdate(req: http.IncomingMessage, res: http.ServerResponse, name: string): void {
+  const file = join(updateDir, name);
+  if (!accounts.auth(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1])) { res.writeHead(401).end(); return; }
+  if ((name !== 'win.json' && !UPDATE_FILE.test(name)) || !existsSync(file)) { res.writeHead(404).end(); return; }
+  const size = statSync(file).size, from = Number(/^bytes=(\d{1,12})-$/.exec(req.headers.range ?? '')?.[1] ?? 0);
+  if (from >= size) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end(); return; }
+  res.writeHead(from ? 206 : 200, { 'Content-Type': name.endsWith('.json') ? 'application/json' : 'application/octet-stream', 'Content-Length': size - from, 'Cache-Control': 'private, no-store', ...(from ? { 'Content-Range': `bytes ${from}-${size - 1}/${size}` } : {}) });
+  if (req.method === 'HEAD') { res.end(); return; }
+  const s = createReadStream(file, { start: from });
+  s.on('error', () => res.destroy()); res.on('close', () => s.destroy());
+  s.pipe(res);
+}
+
 function onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
   const host = HOST_RE.test(req.headers.host ?? '') ? req.headers.host! : '';
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -161,6 +177,7 @@ function onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
   const path = (req.url ?? '/').split('?')[0];
   if (path === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok'); return; }
+  if (path.startsWith('/update/')) { sendUpdate(req, res, path.slice(8)); return; }
   const f = files.get(path === '/' ? '/index.html' : path);
   if (!f) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('404'); return; }
   res.setHeader('Cache-Control', 'no-cache');

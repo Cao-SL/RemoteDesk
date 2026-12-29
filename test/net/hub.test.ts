@@ -158,3 +158,21 @@ test('SDP start bitrate and encoding plan', () => {
   assert.equal(planEncoding('balanced', { w: 1920, h: 1080 }, { w: 1800, h: 1012 }, 60).scale, 1);
   assert.equal(planEncoding('original', { w: 3840, h: 2160 }, { w: 800, h: 600 }, 60).scale, 1);
 });
+
+test('a computer that is off can be woken by another one of the same account, and only by its owner', async () => {
+  const w = await world(); await w.user('ann'); await w.user('bob');
+  const a = await host(w, 'ann'), b = await host(w, 'ann'), other = await host(w, 'bob'), me = await signedIn(w, 'ann'), stranger = await signedIn(w, 'bob');
+  assert.equal(await me.c.call('macs', { macs: ['aa:bb:cc:dd:ee:ff'] }), 'forbidden');
+  assert.deepEqual(await a.c.call('macs', { macs: ['aa:bb:cc:dd:ee:ff', 'nonsense', 5] }), {});
+  const find = async () => (await me.c.call('devices')).find((d: any) => d.code === a.code);
+  assert.equal((await find()).wake, false);
+  a.c.close();
+  const off = await find();
+  assert.equal(off.wake, true);
+  assert.equal(await stranger.c.call('wake', { id: off.id }), 'invalid');
+  assert.deepEqual(await me.c.call('wake', { id: off.id }), { asked: 1 });
+  assert.deepEqual((await b.c.next('wake')).macs, ['aa:bb:cc:dd:ee:ff']);
+  assert.ok(!other.c.got.some((m: any) => m.t === 'wake'));
+  b.c.close();
+  assert.equal((await find()).wake, false);
+});

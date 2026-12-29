@@ -15,13 +15,17 @@ import { createAccounts, setupLink, signInDesktop } from './signin.ts';
 const APP = process.env.SUIDESK_APP ?? 'C:\\Program Files\\SuiDesk\\SuiDesk.exe', PW = 'Unattended-77', shots = 'test-output';
 mkdirSync(shots, { recursive: true });
 const tmp = (n: string) => mkdtempSync(join(tmpdir(), `suidesk-${n}-`));
+/** Never hang without a word: tells the last thing that was waited for. */
+let at = 'start';
+setTimeout(() => { console.log(`::error::STUCK after: ${at}`); process.exit(2); }, 7 * 60_000).unref();
 const until = async <T>(what: string, fn: () => Promise<T | false | null | undefined>, ms = 30_000): Promise<T> => {
+  at = what;
   let last: unknown;
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 300))) { try { const v = await fn(); if (v) return v; } catch (e) { last = e; } }
   throw new Error(`timeout: ${what}${last ? ` (${last})` : ''}`);
 };
-const pass = (s: string) => console.log(`::notice::PASS ${s}`);
-const ps = (c: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', c], { encoding: 'utf8' }).trim();
+const pass = (s: string) => { at = `PASS ${s}`; console.log(`::notice::PASS ${s}`); };
+const ps = (c: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', c], { encoding: 'utf8', timeout: 40_000 }).trim();
 const running = (s: string) => ps(`(Get-Service ${s}).Status`) === 'Running';
 const desktopNow = () => ps(`Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32")] public static extern IntPtr OpenInputDesktop(uint f, bool i, uint a); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr h, int i, System.Text.StringBuilder b, int n, out int l);'; $d=[W.U]::OpenInputDesktop(0,$false,1); $b=New-Object Text.StringBuilder 200; $l=0; [void][W.U]::GetUserObjectInformationW($d,2,$b,400,[ref]$l); "$b"`);
 
@@ -77,6 +81,30 @@ try {
   await open(); await pointer(0.3, 0.3); await pointer(0.7, 0.6); await shot('1-desktop');
   pass('normal desktop: picture and pointer through the service');
   const before = await look();
+
+  // Pictures on the clipboard, both ways.
+  const dark = (l: number[]) => l.reduce((a, b) => a + b, 0) / l.length;
+  await user.evaluate(async () => {
+    (window as any).got = 0; navigator.clipboard.write = async (i) => { (window as any).got = (await createImageBitmap(await i[0].getType('image/png'))).width; };
+    const c = new OffscreenCanvas(321, 123); c.getContext('2d')!.fillRect(0, 0, 200, 100);
+    const d = new DataTransfer(); d.items.add(new File([await c.convertToBlob()], 'x.png', { type: 'image/png' }));
+    document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true }));
+  });
+  await until('picture in the remote clipboard', async () => ps('Add-Type -AssemblyName System.Windows.Forms; $i=[Windows.Forms.Clipboard]::GetImage(); if($i){"$($i.Width)x$($i.Height)"}') === '321x123');
+  ps('Add-Type -AssemblyName System.Windows.Forms,System.Drawing; [Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 234,99))');
+  await until('picture from the remote clipboard', async () => (await user.evaluate(() => (window as any).got)) === 234);
+  pass('clipboard pictures in both directions');
+
+  // Black monitors there, normal picture here.
+  const curtains = () => ps(`Add-Type -Namespace W -Name C -MemberDefinition '[DllImport("user32", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t); [DllImport("user32")] public static extern bool GetWindowDisplayAffinity(IntPtr h, out uint a); [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);'; $h=[W.C]::FindWindowW([NullString]::Value, [string]::new([char[]](0x5C4F,0x5E55,0x5185,0x5BB9,0x5DF2,0x9690,0x85CF))); $a=0; if($h -ne 0 -and [W.C]::IsWindowVisible($h)){[void][W.C]::GetWindowDisplayAffinity($h,[ref]$a); "$a"} else {'none'}`);
+  await user.getByLabel('更多').click(); const sw = user.locator('.row', { hasText: '隐藏对方屏幕内容' }).locator('input');
+  await sw.click();
+  await until('black window that is left out of the picture', async () => curtains() === '17');
+  await user.waitForTimeout(1500); await shot('1b-hidden');
+  if (dark(await look()) < dark(before) * 0.6) throw new Error('the picture that is sent went dark too');
+  await sw.click(); await until('monitors are back', async () => curtains() === 'none');
+  await user.getByLabel('更多').click();
+  pass('monitors can be blacked out while the picture stays');
   ps('rundll32.exe user32.dll,LockWorkStation');
   await until('locked', async () => desktopNow() !== 'Default').catch((e) => { console.log('::warning::this machine cannot be locked: ' + e); });
   const lockable = desktopNow() !== 'Default';

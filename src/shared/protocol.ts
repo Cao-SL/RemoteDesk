@@ -44,6 +44,8 @@ export type ServerMsg =
   /** `quota`: no relay offered because the account used up its monthly traffic. */
   | { t: 'ice'; sid: string; servers: IceServer[]; quota?: boolean }
   | { t: 'closed'; sid: string }
+  /** To computers of the same account: one of these may be asleep on your network. */
+  | { t: 'wake'; macs: string[] }
   | { t: 'pong' }
   | { t: 'error'; code: ServerError; retryAfter?: number };
 
@@ -71,6 +73,8 @@ export interface HostInfo {
   perms: Permissions; elevated: boolean;
   /** Ctrl+Alt+Del is available (Windows with the installed service). */
   cad?: boolean;
+  /** This viewer may black out the monitors of the controlled computer. */
+  hide?: boolean;
 }
 
 export type Shortcut = 'task-manager' | 'lock' | 'desktop' | 'alt-tab' | 'alt-f4' | 'win' | 'explorer' | 'run' | 'cad';
@@ -83,6 +87,7 @@ export type ToHost =
   | { t: 'trust'; pub: string }
   | { t: 'shortcut'; k: Shortcut }
   | { t: 'audio'; on: boolean }
+  | { t: 'hide'; on: boolean }
   | { t: 'ping'; n: number };
 
 /** host -> viewer, reliable */
@@ -93,6 +98,8 @@ export type ToViewer =
   | { t: 'clip'; text: string }
   | { t: 'trusted'; hostPub: string }
   | { t: 'trust-denied' }
+  /** The monitors of the controlled computer are black (or not any more). */
+  | { t: 'hidden'; on: boolean }
   | { t: 'local-active'; on: boolean }
   /** The host user moved the cursor; keeps touch-pad style viewers in sync. */
   | { t: 'cur'; x: number; y: number }
@@ -156,6 +163,7 @@ export function parseToHost(raw: unknown): ToHost | null {
     case 'shortcut':
       return ['task-manager', 'lock', 'desktop', 'alt-tab', 'alt-f4', 'win', 'explorer', 'run', 'cad'].includes(m.k) ? { t: 'shortcut', k: m.k } : null;
     case 'audio': return typeof m.on === 'boolean' ? { t: 'audio', on: m.on } : null;
+    case 'hide': return typeof m.on === 'boolean' ? { t: 'hide', on: m.on } : null;
     case 'ping': return num(m.n, 0, Number.MAX_SAFE_INTEGER) ? { t: 'ping', n: m.n } : null;
     default: return null;
   }

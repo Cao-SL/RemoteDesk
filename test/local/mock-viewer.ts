@@ -12,7 +12,7 @@ export class ViewerSession {
     const paint = () => { x.fillStyle = '#24506b'; x.fillRect(0, 0, 1920, 1080); x.fillStyle = '#f4f4f0'; x.fillRect(260, 140, 1200, 720); x.fillStyle = '#d8dcd8'; x.fillRect(260, 140, 1200, 44); x.fillStyle = '#222'; x.font = '30px sans-serif'; x.fillText('远程画面（模拟）', 290, 173); x.fillText('季度报告.docx', 300, 260); x.fillStyle = '#16323f'; x.fillRect(0, 1030, 1920, 50); };
     paint(); setInterval(paint, 200);
     this.ev.stream((c as any).captureStream(10));
-    this.host = { name: '办公室台式机', platform: 'win32', display: '1', elevated: false, perms: { control: true, clipboard: true, files: true, audio: true }, displays: [{ id: '1', name: '显示器 1', width: 1920, height: 1080, primary: true }, { id: '2', name: '显示器 2', width: 2560, height: 1440, primary: false }] };
+    this.host = { name: '办公室台式机', platform: 'win32', display: '1', elevated: false, hide: true, perms: { control: true, clipboard: true, files: true, audio: true }, displays: [{ id: '1', name: '显示器 1', width: 1920, height: 1080, primary: true }, { id: '2', name: '显示器 2', width: 2560, height: 1440, primary: false }] };
     this.phase = 'connected'; this.ev.host(this.host); this.ev.phase('connected');
     this.ev.stats({ rtt: 42, fps: 58, kbps: 6400, loss: 0.002, width: 1920, height: 1080, codec: 'H264', route: 'p2p', proto: 'udp', hardware: true });
     const now = Date.now();
@@ -26,6 +26,8 @@ export class ViewerSession {
   setDisplay(id: string) { log.push({ t: 'display', id }); }
   setAudio(on: boolean) { log.push({ t: 'audio', on }); }
   shortcut(k: string) { log.push({ t: 'shortcut', k }); }
+  async sendImage(d: Uint8Array) { log.push({ t: 'image', n: d.length }); return true; }
+  setHide(on: boolean) { log.push({ t: 'hide', on }); this.ev.hidden(on); }
   sendClipboard(text: string) { log.push({ t: 'clip', text }); }
   async requestTrust() { log.push({ t: 'trust' }); this.ev.trusted('PUB'); }
   close() { this.phase = 'ended'; }

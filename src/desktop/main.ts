@@ -1,9 +1,10 @@
 import {
-  app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, net, powerSaveBlocker, protocol, screen, session, systemPreferences, Tray,
+  app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, powerSaveBlocker, protocol, screen, session, systemPreferences, Tray,
 } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import { spawn } from 'node:child_process';
 import { randomBytes, X509Certificate } from 'node:crypto';
+import { release } from 'node:os';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import tls from 'node:tls';
@@ -14,13 +15,16 @@ import { b64 } from '../shared/bytes.ts';
 import type { AppState, Desk, HostConfig, HostLink, HostSessionInfo, Settings, ViewerLaunch } from '../shared/desk.ts';
 import { APP_NAME, formatId, ID_RE, MAX_CLIP, normalizeId, safeLabel } from '../shared/protocol.ts';
 import type { DisplayInfo, InputMsg, Shortcut } from '../shared/protocol.ts';
+import { Clip } from './clip.ts';
 import * as files from './files.ts';
 import { InputController, listDisplays as ownDisplays, placedDisplays } from './input/controller.ts';
 import type { Placed } from './input/controller.ts';
 import type { Injector } from './input/types.ts';
 import { mapPort, unmapAll, unmapPort } from './portmap.ts';
 import { SystemService } from './service.ts';
+import { Updater } from './updater.ts';
 import { Store } from './store.ts';
+import { ownMacs, wake } from './wake.ts';
 
 if (process.env.SUIDESK_PROFILE) app.setPath('userData', process.env.SUIDESK_PROFILE);
 app.setAppUserModelId('com.suidesk.app');
@@ -35,17 +39,20 @@ if (MACHINE) app.disableHardwareAcceleration();
 
 const ORIGIN = 'app://suidesk';
 const webRoot = join(__dirname, '../desk-web');
-type Role = Desk['role'];
+type Role = Desk['role'] | 'curtain';
 const roles = new Map<number, Role>();
 const launches = new Map<number, ViewerLaunch>();
 
 let store: Store;
 let service: SystemService | null = null;
+let updater: Updater | null = null;
 let input: InputController;
 let main: BrowserWindow | null = null, host: BrowserWindow | null = null, bar: BrowserWindow | null = null, tray: Tray | null = null;
 let link: HostLink = 'connecting', sessions: HostSessionInfo[] = [];
 let tempPlain = '', tempHash: string | null = null;
-let nextDisplay = '', quitting = false, blocker = -1, lastClip = '';
+let nextDisplay = '', quitting = false, blocker = -1;
+const clip = new Clip();
+let curtains: BrowserWindow[] = [], curtainTimer: NodeJS.Timeout | undefined;
 const rejectedCerts = new Map<string, string>();
 
 // ---------- windows ----------
@@ -111,6 +118,23 @@ function updateBar(): void {
   bar.webContents.once('did-finish-load', () => { bar?.webContents.send('bar:sessions', sessions); bar?.showInactive(); });
 }
 
+/** Leaving a window out of the picture works since Windows 10 2004; before, the viewer would see black as well. */
+const canHide = () => process.platform === 'win32' && !MACHINE && Number(release().split('.')[2]) >= 19041 && store.data.settings.allowHide;
+/** Black windows over every monitor. Clicks pass through, or the remote side could not work either; the bar stays on top as the way out. */
+function setCurtain(on: boolean): void {
+  clearInterval(curtainTimer);
+  for (const w of curtains.splice(0)) w.destroy();
+  if (!on || !canHide()) return;
+  curtains = screen.getAllDisplays().map(({ bounds }) => {
+    const w = createWindow('curtain', 'curtain.html', { ...bounds, frame: false, thickFrame: false, roundedCorners: false, hasShadow: false, backgroundColor: '#000000', resizable: false, movable: false, minimizable: false, maximizable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, enableLargerThanScreen: true });
+    w.setAlwaysOnTop(true, 'screen-saver'); w.setIgnoreMouseEvents(true); w.setContentProtection(true);
+    w.setBounds(bounds); w.showInactive(); w.setBounds(bounds); // the second time in the scale of the monitor it is on now
+    return w;
+  });
+  const top = () => { for (const w of curtains) w.moveTop(); bar?.moveTop(); };
+  top(); curtainTimer = setInterval(top, 1000);
+}
+
 function buildTray(): void {
   const img = nativeImage.createFromPath(join(__dirname, '../desk-web/tray.png'));
   tray = new Tray(process.platform === 'darwin' ? img.resize({ width: 18, height: 18 }) : img);
@@ -157,6 +181,17 @@ function handOver(): void {
   }, 300);
 }
 async function takeOver(): Promise<void> { if (!MACHINE && service?.unattended) { await service.hosting(true); handOver(); } }
+
+const install = () => updater?.install((s, file) => service!.update(s.manifest, s.sig, file));
+function startUpdater(): void {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  updater = new Updater(() => store.data.settings, () => !!service?.ready);
+  updater.onChange = push;
+  service!.onUpdate = (m) => { if (m.t === 'updating') { quitting = true; app.quit(); } else updater!.failed('更新包没有通过检查'); };
+  updater.start();
+  // Never while somebody is connected, controls another computer from here, or simply sits at this one.
+  setInterval(() => { if (store.data.settings.autoUpdate && !sessions.length && ![...roles.values()].includes('viewer') && (MACHINE || powerMonitor.getSystemIdleTime() > 600)) install(); }, 60_000);
+}
 
 async function startService(): Promise<void> {
   if (process.platform !== 'win32' || !app.isPackaged) return;
@@ -210,10 +245,10 @@ async function setUnattended(password: string | null): Promise<string | null> {
 
 const permHash = () => (store.data.perm && store.data.perm.id === store.data.id ? store.data.perm.hash : null);
 
-const hostConfig = (): HostConfig => ({ settings: store.data.settings, secrets: { temp: tempHash, perm: permHash() }, trusted: store.data.trusted.map((t) => t.pub), feed: feed(), machine: MACHINE, cad: !!service?.ready, elevated: elevated() });
+const hostConfig = (): HostConfig => ({ settings: store.data.settings, secrets: { temp: tempHash, perm: permHash() }, trusted: store.data.trusted.map((t) => t.pub), feed: feed(), machine: MACHINE, cad: !!service?.ready, elevated: elevated(), hide: canHide() });
 
 const appState = (): AppState => ({
-  version: app.getVersion(), platform: process.platform, elevated: elevated(), service: !!service?.ready, unattended: !!service?.unattended, ownKey: !store.data.key, settings: store.data.settings, link, id: link === 'online' ? store.data.id : '',
+  version: app.getVersion(), platform: process.platform, elevated: elevated(), service: !!service?.ready, unattended: !!service?.unattended, ownKey: !store.data.key, update: updater?.state ?? { step: 'none' }, settings: store.data.settings, link, id: link === 'online' ? store.data.id : '',
   tempPassword: tempPlain, hasPermanent: !!permHash(), permanentStale: !!store.data.perm && !permHash(), sessions, trusted: store.data.trusted,
 });
 
@@ -230,7 +265,7 @@ async function rotateTemp(): Promise<void> {
 function update(s: Partial<Settings>): void {
   const cur = store.data.settings, next = { ...cur };
   // Copy known keys with the right type only: this comes from a renderer.
-  for (const k of ['allowRemote', 'tempPassword', 'rotateAfterSession', 'confirm', 'localPriority', 'forceRelay', 'upnp', 'autoStart'] as const) if (typeof s[k] === 'boolean') next[k] = s[k];
+  for (const k of ['allowRemote', 'tempPassword', 'rotateAfterSession', 'confirm', 'localPriority', 'forceRelay', 'upnp', 'autoStart', 'autoUpdate', 'allowHide'] as const) if (typeof s[k] === 'boolean') next[k] = s[k];
   if (typeof s.deviceName === 'string') next.deviceName = safeLabel(s.deviceName);
   if (s.perms) next.perms = { ...cur.perms, ...Object.fromEntries(Object.entries(s.perms).filter(([k, v]) => k in cur.perms && typeof v === 'boolean')) };
   store.data.settings = next;
@@ -243,6 +278,7 @@ function update(s: Partial<Settings>): void {
 function setSessions(l: HostSessionInfo[]): void {
   sessions = l;
   input.watch(l.length > 0);
+  if (!l.length && curtains.length) setCurtain(false);
   if (!MACHINE) service?.agent(l.length > 0);
   if (l.length && blocker < 0) blocker = powerSaveBlocker.start('prevent-display-sleep');
   if (!l.length && blocker >= 0) { powerSaveBlocker.stop(blocker); blocker = -1; }
@@ -364,7 +400,11 @@ function wireIpc(): void {
   listen('host', 'host:input', (_e, sid: string, d: string, m: InputMsg) => input.apply(sid, d, m));
   listen('host', 'host:shortcut', (_e, k: Shortcut) => input.shortcut(k));
   listen('host', 'host:release-input', (_e, sid: string) => input.release(sid));
-  listen('host', 'host:set-clipboard', (_e, t: string) => { if (typeof t === 'string' && t.length <= MAX_CLIP) { lastClip = t; void clipboard.writeText(t); } });
+  listen('host', 'host:set-clipboard', (_e, t: string) => { if (typeof t === 'string' && t.length <= MAX_CLIP) void clip.setText(t); });
+  listen('host', 'host:set-image', (_e, d: Uint8Array<ArrayBuffer>) => { if (d instanceof Uint8Array) clip.setImage(d).catch((e) => console.error('clipboard', e)); });
+  listen('host', 'host:hide', (_e, v: boolean) => setCurtain(v === true));
+  handle('host', 'host:macs', () => ownMacs());
+  listen('host', 'host:wake', (_e, m: string[]) => wake(m));
   handle('host', 'fs:list', (_e, p: string) => files.list(String(p)));
   handle('host', 'fs:open-read', (_e, p: string) => files.openRead(String(p)));
   handle('host', 'fs:read', (_e, h: number) => files.read(h));
@@ -394,6 +434,8 @@ function wireIpc(): void {
     store.save(); pushHost(); push();
     return null;
   });
+  handle('app', 'app:check-update', () => updater?.check());
+  listen('app', 'app:install-update', install);
   handle('app', 'app:set-unattended', (_e, p: string | null) => setUnattended(p === null ? null : String(p)));
   listen('app', 'app:rotate', () => void rotateTemp());
   listen('app', 'app:kick', (_e, sid: string) => host?.webContents.send('host:kick', String(sid)));
@@ -409,8 +451,10 @@ function wireIpc(): void {
 
   handle('viewer', 'viewer:launch', (e) => launches.get(e.sender.id));
   listen('viewer', 'viewer:title', (e, t: string) => BrowserWindow.fromWebContents(e.sender)?.setTitle(`${safeLabel(t, 60)} - ${APP_NAME}`));
-  handle('viewer', 'viewer:read-clipboard', async () => (await clipboard.readText()).slice(0, MAX_CLIP));
-  listen('viewer', 'viewer:write-clipboard', (_e, t: string) => { if (typeof t === 'string' && t.length <= MAX_CLIP) { lastClip = t; void clipboard.writeText(t); } });
+  handle('viewer', 'viewer:read-clipboard', () => clip.text());
+  handle('viewer', 'viewer:read-image', () => clip.image());
+  listen('viewer', 'viewer:write-image', (_e, d: Uint8Array<ArrayBuffer>) => { if (d instanceof Uint8Array) clip.setImage(d).catch((e) => console.error('clipboard', e)); });
+  listen('viewer', 'viewer:write-clipboard', (_e, t: string) => { if (typeof t === 'string' && t.length <= MAX_CLIP) void clip.setText(t); });
 
   listen('bar', 'bar:kick-all', () => host?.webContents.send('host:kick', '*'));
   listen('bar', 'bar:resize', (_e, w: number, h: number) => {
@@ -477,17 +521,11 @@ function secureSession(): void {
 }
 
 function watchClipboard(): void {
-  setInterval(async () => {
-    const viewers = [...roles].filter(([, r]) => r === 'viewer').map(([id]) => id);
-    if (!sessions.length && !viewers.length) { lastClip = ''; return; }
-    const t = await clipboard.readText().catch(() => '');
-    if (!t || t === lastClip || t.length > MAX_CLIP) return;
-    // The first look after an idle period only sets the baseline: old clipboard contents are not shared.
-    const first = lastClip === '';
-    lastClip = t;
-    if (first) return;
-    if (sessions.length) host?.webContents.send('host:clipboard', t);
-    for (const w of BrowserWindow.getAllWindows()) if (viewers.includes(w.webContents.id)) w.webContents.send('viewer:clipboard', t);
+  setInterval(() => {
+    const viewers = BrowserWindow.getAllWindows().filter((w) => roles.get(w.webContents.id) === 'viewer');
+    if (!sessions.length && !viewers.length) { clip.idle(); return; }
+    const tell = (what: string, v: unknown) => { if (sessions.length) host?.webContents.send(`host:${what}`, v); for (const w of viewers) if (!w.isDestroyed()) w.webContents.send(`viewer:${what}`, v); };
+    void clip.poll((t) => tell('clipboard', t), (d) => tell('image', d));
   }, 700);
 }
 
@@ -516,9 +554,10 @@ else {
     secureSession();
     wireIpc();
     await rotateTemp();
-    const displays = () => host?.webContents.send('host:displays', listDisplays());
+    const displays = () => { host?.webContents.send('host:displays', listDisplays()); if (curtains.length) setCurtain(true); };
     screen.on('display-added', displays); screen.on('display-removed', displays); screen.on('display-metrics-changed', displays);
     createHost();
+    startUpdater();
     if (MACHINE) return;
     // The path changes when an installation moves, e.g. from the user's folder to Program Files.
     if (store.data.settings.autoStart && app.isPackaged) app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] });

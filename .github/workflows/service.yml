@@ -12,8 +12,11 @@ env:
   SUIDESK_NET_TEST: "1"
 
 jobs:
-  # Really installs the Windows version, locks the screen and signs in again from the other side.
+  # Really installs the Windows version. `service`: locks the screen and signs in again from the other side.
   installed:
+    strategy:
+      fail-fast: false
+      matrix: { part: [service, update] }
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -22,6 +25,16 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npx install-electron
+      # A key of its own: the real one never leaves the publisher's computer.
+      - shell: bash
+        run: |
+          node -e "const c=require('crypto'),k=c.generateKeyPairSync('ec',{namedCurve:'P-256'}),j=k.publicKey.export({format:'jwk'});require('fs').writeFileSync('update-key.local.pem',k.privateKey.export({type:'pkcs8',format:'pem'}));console.log('SUIDESK_UPDATE_KEY='+Buffer.concat([Buffer.from([4]),Buffer.from(j.x,'base64url'),Buffer.from(j.y,'base64url')]).toString('base64'))" >> $GITHUB_ENV
+      - if: matrix.part == 'update'
+        shell: bash
+        run: |
+          cp package.json /tmp/package.json && npm pkg set version=9.9.9 && npm run build
+          npx electron-builder --win nsis -c.electronFuses.enableNodeCliInspectArguments=true -c.compression=store && node scripts/release.mjs
+          rm release/*.exe && cp /tmp/package.json package.json
       - run: npm run build
       # The test drives the real program, which released versions do not allow.
       - shell: bash # PowerShell would split these options at the dots
@@ -38,7 +51,7 @@ jobs:
           net user $env:USERNAME $pw | Out-Null
           "::add-mask::$pw"
           "WIN_PASSWORD=$pw" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - run: node test/net/service.ts
+      - run: node test/net/${{ matrix.part }}.ts
       - if: always()
         uses: actions/upload-artifact@v7
-        with: { name: service, path: test-output, if-no-files-found: ignore }
+        with: { name: "installed-${{ matrix.part }}", path: test-output, if-no-files-found: ignore }

@@ -6,6 +6,7 @@ import { unb64 } from '../../shared/bytes.ts';
 import { MAX_CLIP } from '../../shared/protocol.ts';
 import type { HostInfo, InputMsg, Quality, ServerError, Shortcut, Signal, ToHost, ToViewer } from '../../shared/protocol.ts';
 import { FileClient } from './files.ts';
+import { ImageLink } from './images.ts';
 import { canUseIdentity, loadIdentity } from './keystore.ts';
 import { mappedCandidates, openChannels, sendJson } from './rtc.ts';
 import type { Channels, PortMapper } from './rtc.ts';
@@ -35,6 +36,9 @@ export interface ViewerEvents {
   host(h: HostInfo): void;
   stats(s: Stats): void;
   clipboard(text: string): void;
+  image(png: Uint8Array<ArrayBuffer>): void;
+  /** The monitors on the other side went black, or came back. */
+  hidden(on: boolean): void;
   cursor(x: number, y: number): void;
   localActive(on: boolean): void;
   notice(text: string): void;
@@ -50,6 +54,7 @@ export class ViewerSession {
   host: HostInfo | null = null;
   kind: AuthKind | null = null;
   files: FileClient | null = null;
+  #images: ImageLink | null = null; #hide = false;
   #o: ViewerOptions; #ev: ViewerEvents;
   #sig: Signaling | null = null; #pipe: Pipe | null = null; #ch: ViewerAuth['channel'] | null = null;
   #pc: RTCPeerConnection | null = null; #dc: Channels | null = null;
@@ -188,6 +193,7 @@ export class ViewerSession {
     dc.ctl.onmessage = (e) => { try { this.#onCtl(JSON.parse(e.data)); } catch (err) { console.warn('ctl', err); } };
     dc.ctl.onclose = () => { if (pc === this.#pc && this.phase === 'connected') void this.#reconnect(); };
     this.files = new FileClient(dc.file);
+    this.#images = new ImageLink(dc.image, () => !!this.host?.perms.clipboard, (d) => this.#ev.image(d));
     this.#ev.files(this.files);
   }
 
@@ -242,11 +248,14 @@ export class ViewerSession {
         const { t: _t, resume: _r, ...info } = m;
         this.host = info;
         this.#ev.host(info);
+        this.#ev.hidden(false);
+        if (this.#hide) { if (info.hide) this.#ctl({ t: 'hide', on: true }); else this.#hide = false; } // after a reconnect
         return;
       }
       case 'perms': if (this.host) { this.host = { ...this.host, perms: m.perms }; this.#ev.host(this.host); } return;
       case 'displays': if (this.host) { this.host = { ...this.host, displays: m.displays, display: m.display }; this.#ev.host(this.host); } return;
-      case 'clip': if (typeof m.text === 'string' && m.text.length <= MAX_CLIP) this.#ev.clipboard(m.text); return;
+      case 'clip': if (typeof m.text === 'string' && m.text.length <= MAX_CLIP) { this.#images?.forget(); this.#ev.clipboard(m.text); } return;
+      case 'hidden': this.#ev.hidden(!!m.on); return;
       case 'cur': this.#ev.cursor(Number(m.x) || 0, Number(m.y) || 0); return;
       case 'local-active': this.#ev.localActive(!!m.on); return;
       case 'blocked':
@@ -277,7 +286,7 @@ export class ViewerSession {
       kbps: p.at ? Math.round(((bytes - p.bytes) * 8) / 1000 / dt) : 0, loss: dl + dr ? dl / (dl + dr) : 0,
       width: v?.frameWidth ?? 0, height: v?.frameHeight ?? 0,
       codec: String(all.find((r) => r.id === v?.codecId)?.mimeType ?? '').replace('video/', ''),
-      route: !pair ? '' : relay ? 'relay' : local?.candidateType === 'host' && remote?.candidateType === 'host' ? 'lan' : 'p2p',
+      route: !pair ? '' : relay ? 'relay' : local?.candidateType === 'host' && remote?.candidateType === 'host' && near(local.address, remote.address) ? 'lan' : 'p2p',
       proto: local?.relayProtocol ?? local?.protocol ?? '', hardware: !!v?.powerEfficientDecoder,
     });
     this.#prev = { bytes, at: now, lost, recv };
@@ -302,12 +311,15 @@ export class ViewerSession {
   setDisplay(id: string): void { this.#ctl({ t: 'display', id }); }
   setAudio(on: boolean): void { this.#audio = on; this.#ctl({ t: 'audio', on }); }
   shortcut(k: Shortcut): void { this.#ctl({ t: 'shortcut', k }); }
-  sendClipboard(text: string): void { if (this.host?.perms.clipboard && text && text.length <= MAX_CLIP) this.#ctl({ t: 'clip', text }); }
+  sendClipboard(text: string): void { if (this.host?.perms.clipboard && text && text.length <= MAX_CLIP) { this.#images?.forget(); this.#ctl({ t: 'clip', text }); } }
+  sendImage(png: Uint8Array<ArrayBuffer>): Promise<boolean> { return this.#images?.send(png) ?? Promise.resolve(false); }
+  setHide(on: boolean): void { this.#hide = on; this.#ctl({ t: 'hide', on }); }
   async requestTrust(): Promise<void> { this.#ctl({ t: 'trust', pub: (await loadIdentity('viewer')).pub }); }
 
   #teardown(): void {
     clearInterval(this.#poll); clearTimeout(this.#watch); this.#ports.stop();
     const pc = this.#pc, sig = this.#sig;
+    this.#images?.stop(); this.#images = null;
     this.#pc = null; this.#dc = null; this.#ch = null; this.#pipe = null; this.#sig = null;
     if (pc) { pc.onconnectionstatechange = null; pc.close(); }
     sig?.stop();
@@ -324,6 +336,13 @@ export class ViewerSession {
     setTimeout(() => sig?.stop(), 300);
     this.#set('ended');
   }
+}
+
+/** Two IPv6 addresses can reach each other across the world; only the same network part means the same place. */
+function near(a = '', b = ''): boolean {
+  if (!a.includes(':') || !b.includes(':')) return true;
+  const net = (s: string) => { const [h, t] = s.split('::'), l = h.split(':'); if (t !== undefined) while (l.length + t.split(':').length < 8) l.push('0'); return l.slice(0, 4).map((x) => parseInt(x || '0', 16)).join(); };
+  return net(a) === net(b);
 }
 
 /** Settles the current attempt; false when it was already settled. */

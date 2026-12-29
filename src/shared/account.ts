@@ -27,7 +27,9 @@ export interface Me {
   totp: boolean;
 }
 
-export interface DeviceInfo { id: string; name: string; os: string; kind: DeviceKind; code: string; online: boolean; seen: number; self: boolean }
+export interface DeviceInfo { id: string; name: string; os: string; kind: DeviceKind; code: string; online: boolean; seen: number; self: boolean;
+  /** Off, but another computer of the account is on and could wake it. */
+  wake: boolean }
 
 export interface Limits { label: string; expires: number; maxDevices: number; quota: number; disabled: boolean }
 export interface UserInfo extends Limits {
@@ -53,6 +55,10 @@ export interface Ops {
   devices: { in: {}; out: DeviceInfo[] };
   removeDevice: { in: { id: string }; out: {} };
   rename: { in: { name: string }; out: {} };
+  /** Tells the server how this computer can be woken. */
+  macs: { in: { macs: string[] }; out: {} };
+  /** Other computers of the account that are on send the wake-up call; resolves to how many were asked. */
+  wake: { in: { id: string }; out: { asked: number } };
   assist: { in: {}; out: { ticket: string; until: number } };
   users: { in: {}; out: { users: UserInfo[]; online: number; sessions: number; backup: number } };
   /** Everything needed to restore the service. Asks for the password again, as it holds everyone's password hashes. */

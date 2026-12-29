@@ -29,7 +29,7 @@ if (!serverOnly) {
   cpSync('dist/web', 'dist/desk-web', { recursive: true });
   rmSync('dist/desk-web/sw.js');
   await build({ ...web, target: 'chrome140', entryPoints: { host: 'src/client/host-main.ts', bar: 'src/client/bar-main.ts' }, outdir: 'dist/desk-web' });
-  for (const f of ['host.html', 'bar.html', 'bar.css']) cpSync(`src/client/${f}`, `dist/desk-web/${f}`);
+  for (const f of ['host.html', 'bar.html', 'curtain.html', 'bar.css']) cpSync(`src/client/${f}`, `dist/desk-web/${f}`);
   cpSync('assets/tray.png', 'dist/desk-web/tray.png');
   await build({
     entryPoints: { main: 'src/desktop/main.ts', preload: 'src/desktop/preload.ts' }, bundle: true, platform: 'node', target: 'node22', format: 'cjs',

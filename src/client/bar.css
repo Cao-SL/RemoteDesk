@@ -3,3 +3,6 @@ body { margin: 0; overflow: hidden; background: transparent; font: 13px/1.4 "Seg
 #bar i { width: 8px; height: 8px; border-radius: 50%; background: #ffb13d; }
 #kick { -webkit-app-region: no-drag; border: 0; border-radius: 6px; padding: 5px 11px; font: inherit; color: #fff; background: #b8372c; cursor: pointer; }
 #kick:hover { background: #d2453a; }
+body.curtain { height: 100vh; display: grid; place-content: center; justify-items: center; gap: 6px; background: #000; color: #6d7a76; font-size: 18px; cursor: none; }
+.curtain p { margin: 0; }
+.curtain small { font-size: 14px; color: #56625e; }

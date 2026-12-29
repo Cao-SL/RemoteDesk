@@ -5,7 +5,7 @@ import type { DeviceInfo, Limits, NewDevice, Op, Ops, UserInfo } from '../shared
 import { lv } from '../shared/bytes.ts';
 import { verifySig } from '../shared/identity.ts';
 import { OpError } from './accounts.ts';
-import type { Accounts, User } from './accounts.ts';
+import type { Accounts, Device, User } from './accounts.ts';
 import type { DeviceStore } from './devices.ts';
 import { ipBucket, RateLimiter } from './limits.ts';
 
@@ -54,6 +54,7 @@ export class Hub {
   #connectByIp = new RateLimiter(20, 60);
   #connectByTarget = new RateLimiter(30, 60);
   #newDevice = new RateLimiter(10, 3600);
+  #wakes = new RateLimiter(10, 60);
   #traffic = new RateLimiter(600, 20);
 
   constructor(o: HubOptions) {
@@ -281,6 +282,15 @@ export class Hub {
         this.#drop(d.id);
         return {};
       }
+      case 'macs': if (device.kind !== 'desktop') throw new OpError('forbidden'); A.setMacs(device, a.macs); return {};
+      case 'wake': {
+        const d = A.device(String(a.id));
+        if (!d || d.user !== user.id || !d.macs?.length) throw new OpError('invalid');
+        if (!this.#wakes.take(user.id)) throw new OpError('rate-limited', 60);
+        const helpers = [...this.#hosts.values()].filter((h) => h.user === user.id && h.device !== d.id);
+        for (const h of helpers) this.#send(h, { t: 'wake', macs: d.macs });
+        return { asked: helpers.length };
+      }
       case 'rename': A.rename(device, a.name); this.#changed(user.id); return {};
       case 'assist': {
         if (!device.code || this.#hosts.get(device.code)?.device !== device.id) throw new OpError('unavailable');
@@ -340,7 +350,8 @@ export class Hub {
   }
 
   #list(user: string, self: string): DeviceInfo[] {
-    return this.#a.devices(user).map((d) => ({ id: d.id, name: d.name, os: d.os, kind: d.kind, code: d.code, online: this.#hosts.get(d.code)?.device === d.id, seen: d.seen, self: d.id === self }));
+    const on = (d: Device) => this.#hosts.get(d.code)?.device === d.id, all = this.#a.devices(user), any = all.some(on);
+    return all.map((d) => ({ id: d.id, name: d.name, os: d.os, kind: d.kind, code: d.code, online: on(d), seen: d.seen, self: d.id === self, wake: any && !on(d) && !!d.macs?.length }));
   }
   #changed(user: string): void {
     if (this.#notify.has(user)) return;
