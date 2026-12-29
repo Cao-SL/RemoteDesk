@@ -34,9 +34,10 @@ const desktopNow = () => ps(`Add-Type -Namespace W -Name U -MemberDefinition '[D
 const PORT = 18543, url = `http://localhost:${PORT}`, srvEnv = { TLS: 'off', PORT: String(PORT), TURN_PORT: '13578', PUBLIC_HOST: 'localhost', DATA_DIR: tmp('srv') };
 const server = spawn(process.execPath, ['dist/server/server.mjs'], { env: { ...process.env, ...srvEnv }, stdio: 'inherit' });
 const profile = tmp('user');
+const said: string[] = [];
 const launch = async () => {
   const a = await _electron.launch({ executablePath: APP, args: [], env: { ...process.env, SUIDESK_SERVER: url, SUIDESK_PROFILE: profile } as Record<string, string> });
-  a.process().stderr?.on('data', (d) => { for (const l of String(d).split('\n')) if (/service|agent|error/i.test(l)) console.log('[app]', l); });
+  a.process().stderr?.on('data', (d) => { for (const l of String(d).split('\n')) if (l.trim()) { said.push(l.slice(0, 200)); if (said.length > 25) said.shift(); } });
   return { a, home: await until('home window', async () => a.windows().find((w) => w.url().includes('index.html'))) };
 };
 const browser = await chromium.launch({ channel: 'msedge' });
@@ -142,7 +143,7 @@ try {
   pass('the part that faces the network runs under its own account');
 
   app = await launch();
-  await until('program takes over again', async () => (await state()).link === 'online' && !running('SuiDeskHost'), 40_000);
+  await until('program takes over again', async () => { const l = (await state()).link, h = running('SuiDeskHost'); if (l === 'online' && !h) return true; throw new Error(`link ${l}, stand-in ${h ? 'still running' : 'stopped'}`); }, 40_000);
   if ((await state()).id !== id) throw new Error('device code changed');
   pass('program started again: same device code, service steps back');
   await app.home.evaluate(() => window.desk!.app!.setUnattended(null)); await app.a.close();
@@ -154,6 +155,7 @@ try {
   console.log('::error::FAIL ' + String((e as Error).stack).replace(/%/g, '%25').replace(/\n/g, '%0A').slice(0, 1500));
   const log = (() => { try { return ps(`Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='SuiDesk'} -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Message.Substring(0,[Math]::Min(300,$_.Message.Length)) }`); } catch (x) { return String(x); } })();
   console.log('::error::service log ' + log.replace(/%/g, '%25').replace(/\r?\n/g, '%0A').slice(0, 3000));
+  console.log('::error::app log ' + said.join('%0A').slice(0, 3000));
   if (user) seen.push(await sketch().catch(() => ''));
   for (const s of seen) console.log('::error::page picture%0A' + s.replace(/%/g, '%25').replace(/\n/g, '%0A'));
   if (user) { await shot('fail').catch(() => {}); console.log('::error::page ' + (await user.innerText('body').catch(() => '')).replace(/\n/g, ' ').slice(0, 400)); }

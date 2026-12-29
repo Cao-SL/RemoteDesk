@@ -32,7 +32,7 @@ export class SystemService {
   onKick: () => void = () => {};
   onUpdate: (m: Msg) => void = () => {};
   #sock: Socket | null = null; #agent: Socket | null = null; #wantAgent = false; #starting = false; #stopped = false;
-  #waiting = new Map<string, ((m: Msg | null) => void)[]>(); #proof = proofReader(); #capture: { on: boolean; fps: number } | null = null; #note = '';
+  #waiting = new Map<string, ((m: Msg | null) => void)[]>(); #proof = proofReader(); #capture: { on: boolean; fps: number } | null = null; #note = ''; #tries = 0;
 
   start(): void {
     const again = (ms: number) => { if (!this.#stopped) setTimeout(() => this.start(), ms); };
@@ -62,7 +62,7 @@ export class SystemService {
       lost = true;
       const was = this.#sock === s;
       if (was) { this.#sock = null; this.ready = false; for (const l of this.#waiting.values()) l.splice(0).forEach((f) => f(null)); this.onChange(); }
-      again(was || this.machine ? 1000 : 15_000);
+      again(was || this.machine || ++this.#tries < 20 ? 1000 : 15_000); // often just busy for a moment
     });
   }
   stop(): void { this.#stopped = true; this.#sock?.destroy(); this.#agent?.destroy(); }
