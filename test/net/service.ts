@@ -113,8 +113,8 @@ try {
   if (lockable) {
     await until('lock screen in the picture', async () => differs(before, await look()) > 0.2);
     await user.waitForTimeout(1500); await shot('2-locked');
-    pass(`lock screen is visible (${desktopNow()})`);
-    await user.locator('video').click(); await user.keyboard.press('Space'); await user.waitForTimeout(2500); await shot('3-prompt');
+    pass('lock screen is visible');
+    const v = (await user.locator('video').boundingBox())!; await user.mouse.click(v.x + v.width / 2, v.y + v.height / 2); await user.keyboard.press('Space'); await user.waitForTimeout(2500); await shot('3-prompt');
     if (process.env.WIN_PASSWORD) {
       await user.keyboard.type(process.env.WIN_PASSWORD, { delay: 40 }); await user.waitForTimeout(500); await shot('4-typed'); await user.keyboard.press('Enter');
       await until('unlocked by typing the password remotely', async () => desktopNow() === 'Default');

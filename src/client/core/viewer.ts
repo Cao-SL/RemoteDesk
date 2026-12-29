@@ -340,7 +340,7 @@ export class ViewerSession {
 
 /** Two IPv6 addresses can reach each other across the world; only the same network part means the same place. */
 function near(a = '', b = ''): boolean {
-  if (!a.includes(':') || !b.includes(':')) return true;
+  if (!a.includes(':') || !b.includes(':') || /^fe80/i.test(a) || /^fe80/i.test(b)) return true;
   const net = (s: string) => { const [h, t] = s.split('::'), l = h.split(':'); if (t !== undefined) while (l.length + t.split(':').length < 8) l.push('0'); return l.slice(0, 4).map((x) => parseInt(x || '0', 16)).join(); };
   return net(a) === net(b);
 }

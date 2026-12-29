@@ -58,6 +58,7 @@ async function viewer(): Promise<void> {
   const own = mode === 'v6' ? await desktop('viewer') : null;
   if (own) {
     await signInDesktop(own.home, 'nat');
+    await until('viewer signed in', async () => (await own.home.evaluate(() => window.desk!.app!.state())).link === 'online');
     await own.home.evaluate((a) => { localStorage.setItem('suidesk.stats', 'true'); window.desk!.app!.openViewer(a.id, a.password); }, h);
     page = await until('viewer window', () => own.app.windows().find((w) => w !== own.home && w.url().includes('index.html')));
   }

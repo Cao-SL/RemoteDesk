@@ -53,6 +53,10 @@ app.whenReady().then(async () => {
   for (const [t, n] of [['快捷操作', 'shortcuts'], ['文件传输', 'files'], ['更多', 'more']]) { await J(w, `document.querySelector('[aria-label="${t}"]').click()`); await shot(w, 'viewer-' + n); }
   await take(w); await J(w, '[...document.querySelectorAll(".seg button")].find(b=>b.textContent=="原画").click()'); await sleep(400);
   check('quality change is sent', (await take(w)).some((e) => e.t === 'view' && e.a[0] === 'original'));
+  const hide = '[...document.querySelectorAll("label.row")].find(b=>b.textContent.includes("隐藏对方屏幕内容")).querySelector("input")';
+  await J(w, hide + '.click()'); check('blacking out the other monitors can be switched on', (await take(w)).some((e) => e.t === 'hide' && e.on) && await J(w, hide + '.checked'));
+  await J(w, `(async()=>{const c=new OffscreenCanvas(40,30);c.getContext('2d').fillRect(0,0,9,9);const d=new DataTransfer();d.items.add(new File([await c.convertToBlob({type:'image/jpeg'})],'x.jpg',{type:'image/jpeg'}));document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true}))})()`);
+  await sleep(300); check('a pasted picture is sent', (await take(w)).some((e) => e.t === 'image' && e.n > 60));
   await J(w, 'document.querySelector("[aria-label=更多]").click()'); w.destroy();
 
   // ---------- phone ----------
