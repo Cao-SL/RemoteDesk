@@ -32,6 +32,8 @@ export interface HubOptions {
   iceServers(host: string, sid: string, account: string | null): IceServer[];
   /** The account may not relay any more: cut what is still running. */
   stopRelay(account: string): void;
+  /** Daily copies of the data, for the administrator. */
+  backups?: { last(): number; text(): string };
   log(msg: string): void;
 }
 
@@ -249,7 +251,7 @@ export class Hub {
         return { token: r.token, name: r.user.name, admin: r.user.admin };
       }
       if (!this.#loginByName.take(String(a.user).toLowerCase().slice(0, 60))) throw new OpError('rate-limited', 60);
-      const r = await A.login(a.user, a.pass, d);
+      const r = await A.login(a.user, a.pass, d, a.code);
       this.#o.log(`账号 ${r.user.name} 登录 (${c.ip})`);
       this.#changed(r.user.id);
       return { token: r.token, name: r.user.name };
@@ -264,6 +266,13 @@ export class Hub {
         await A.setPassword(user, a.old, a.pass);
         if (a.others === true) for (const d of A.devices(user.id)) if (d.id !== device.id) this.#drop(d.id);
         return {};
+      }
+      case 'totp': case 'totpOff': case 'totpOn': {
+        if (!this.#loginByIp.take(ipBucket(c.ip)) || !this.#loginByName.take(user.name)) throw new OpError('rate-limited', 60);
+        if (op === 'totpOn') { A.totpConfirm(user, a.code); this.#o.log(`账号 ${user.name} 开启了两步验证`); return {}; }
+        if (op === 'totpOff') { await A.totpEnd(user, a.pass, a.code); this.#o.log(`账号 ${user.name} 关闭了两步验证`); return {}; }
+        const secret = await A.totpBegin(user, a.pass);
+        return { secret, uri: `otpauth://totp/${encodeURIComponent(`SuiDesk:${user.name}`)}?secret=${secret}&issuer=SuiDesk` };
       }
       case 'devices': c.watching = true; return this.#list(user.id, device.id);
       case 'removeDevice': {
@@ -286,7 +295,14 @@ export class Hub {
     if (!user.admin) throw new OpError('forbidden');
     const target = (): User => { const u = A.user(String(a.id)); if (!u) throw new OpError('invalid'); return u; };
     switch (op) {
-      case 'users': return { users: A.users().map((u) => this.#info(u)), online: this.#hosts.size, sessions: [...this.#sessions.values()].filter((s) => s.granted).length };
+      case 'users': return { users: A.users().map((u) => this.#info(u)), online: this.#hosts.size, sessions: [...this.#sessions.values()].filter((s) => s.granted).length, backup: this.#o.backups?.last() ?? 0 };
+      case 'backup': {
+        if (!this.#o.backups) throw new OpError('unavailable');
+        if (!this.#loginByIp.take(ipBucket(c.ip)) || !this.#loginByName.take(user.name)) throw new OpError('rate-limited', 60);
+        await A.prove(user, a.pass, a.code);
+        this.#o.log(`管理员下载了数据备份 (${c.ip})`);
+        return { name: `suidesk-${new Date().toISOString().slice(0, 10)}.json`, text: this.#o.backups.text() };
+      }
       case 'addUser': {
         const u = A.add(a.name, a as Limits);
         this.#o.log(`管理员新建账号 ${u.name}`);
@@ -338,7 +354,7 @@ export class Hub {
     const own = this.#a.devices(u.id), pcs = own.filter((d) => d.kind === 'desktop');
     return {
       id: u.id, name: u.name, label: u.label, admin: u.admin, disabled: u.disabled, expires: u.expires, maxDevices: u.maxDevices, quota: u.quota,
-      used: this.#a.used(u), created: u.created, seen: Math.max(0, ...own.map((d) => d.seen)), active: !!u.pw,
+      used: this.#a.used(u), created: u.created, seen: Math.max(0, ...own.map((d) => d.seen)), active: !!u.pw, totp: !!u.totp?.on,
       computers: pcs.length, online: pcs.filter((d) => this.#hosts.get(d.code)?.device === d.id).length,
     };
   }

@@ -5,6 +5,7 @@ import type { DeviceKind, Limits, Me, NewDevice } from '../shared/account.ts';
 import { NAME_RE, normalizeName, passwordProblem } from '../shared/account.ts';
 import { safeLabel } from '../shared/protocol.ts';
 import type { ServerError } from '../shared/protocol.ts';
+import { check, newSecret } from './totp.ts';
 
 const DAY = 86_400_000;
 const INVITE_MS = 7 * DAY, SETUP_MS = DAY;
@@ -20,6 +21,8 @@ export interface User extends Limits {
   id: string; name: string; admin: boolean; created: number;
   pw?: { s: string; h: string };
   invite?: { h: string; until: number };
+  /** `on`: confirmed with a code. `used`: last time step accepted, so a code cannot be replayed. */
+  totp?: { s: string; on: boolean; used: number };
   used: { m: string; b: number };
 }
 /** One signed-in installation. Only a hash of its token is kept, so a leaked file does not let anyone in. */
@@ -97,7 +100,7 @@ export class Accounts {
   blocked(u: User): boolean { return u.disabled || (u.expires > 0 && u.expires <= this.#now()); }
 
   me(u: User, device: string): Me {
-    return { name: u.name, label: u.label, admin: u.admin, device, expires: u.expires, quota: u.quota, used: this.used(u), maxDevices: u.maxDevices };
+    return { name: u.name, label: u.label, admin: u.admin, device, expires: u.expires, quota: u.quota, used: this.used(u), maxDevices: u.maxDevices, totp: !!u.totp?.on };
   }
 
   // ---------- signing in ----------
@@ -114,14 +117,44 @@ export class Accounts {
     return `${id}.${secret}`;
   }
 
-  async login(name: unknown, pass: unknown, d: NewDevice): Promise<{ user: User; token: string }> {
+  async login(name: unknown, pass: unknown, d: NewDevice, code?: unknown): Promise<{ user: User; token: string }> {
     const n = normalizeName(name), u = [...this.#users.values()].find((x) => x.name === n), pw = u?.pw ?? NOBODY;
     // Unknown names cost the same time, so they cannot be told apart from wrong passwords.
     const h = await hash(typeof pass === 'string' ? pass.slice(0, 200) : '', pw.s);
     if (!u || this.#users.get(u.id) !== u || !same(h, pw.h)) throw new OpError('bad-login');
     if (this.blocked(u)) throw new OpError('disabled');
+    this.#second(u, code);
     return { user: u, token: this.#add(u, d) };
   }
+
+  #second(u: User, code: unknown): void {
+    if (!u.totp?.on) return;
+    if (!code) throw new OpError('code');
+    const step = check(u.totp.s, code, this.#now(), u.totp.used);
+    if (!step) throw new OpError('bad-code');
+    u.totp.used = step;
+    this.#dirty();
+  }
+  async #first(u: User, pass: unknown): Promise<void> {
+    if (!u.pw || !same(await hash(typeof pass === 'string' ? pass.slice(0, 200) : '', u.pw.s), u.pw.h)) throw new OpError('bad-login');
+  }
+  /** Full proof of identity, for requests a stolen login must not be able to make. */
+  async prove(u: User, pass: unknown, code: unknown): Promise<void> { await this.#first(u, pass); this.#second(u, code); }
+
+  async totpBegin(u: User, pass: unknown): Promise<string> {
+    await this.#first(u, pass);
+    if (u.totp?.on) throw new OpError('exists');
+    u.totp = { s: newSecret(), on: false, used: 0 };
+    this.#dirty();
+    return u.totp.s;
+  }
+  totpConfirm(u: User, code: unknown): void {
+    const step = u.totp && !u.totp.on ? check(u.totp.s, code, this.#now()) : 0;
+    if (!step) throw new OpError('bad-code');
+    u.totp = { ...u.totp!, on: true, used: step };
+    this.#dirty();
+  }
+  async totpEnd(u: User, pass: unknown, code: unknown): Promise<void> { await this.prove(u, pass, code); delete u.totp; this.#dirty(); }
 
   /** Returns the device behind a token, or null when it was removed, signed out or never existed. */
   auth(token: unknown): { user: User; device: Device } | null {
@@ -150,6 +183,7 @@ export class Accounts {
     }
     if (this.blocked(u)) throw new OpError('disabled');
     delete u.invite;
+    delete u.totp; // the link also helps whoever lost the phone with their codes
     u.pw = pw;
     this.#dirty();
     return { user: u, token: this.#add(u, d) };
@@ -157,7 +191,7 @@ export class Accounts {
 
   async setPassword(u: User, old: unknown, pass: unknown): Promise<void> {
     if (passwordProblem(pass)) throw new OpError('invalid');
-    if (!u.pw || !same(await hash(typeof old === 'string' ? old.slice(0, 200) : '', u.pw.s), u.pw.h)) throw new OpError('bad-login');
+    await this.#first(u, old);
     const s = randomBytes(16).toString('hex');
     u.pw = { s, h: await hash(pass as string, s) };
     this.#dirty();

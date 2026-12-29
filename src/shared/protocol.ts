@@ -28,7 +28,7 @@ export type ClientMsg =
 
 export type ServerError =
   | 'version' | 'unavailable' | 'rate-limited' | 'bad-request' | 'busy' | 'replaced'
-  | 'login' | 'bad-login' | 'disabled' | 'ticket' | 'invite' | 'device-limit' | 'forbidden' | 'exists' | 'invalid';
+  | 'login' | 'bad-login' | 'code' | 'bad-code' | 'disabled' | 'ticket' | 'invite' | 'device-limit' | 'forbidden' | 'exists' | 'invalid';
 
 export type ServerMsg =
   | { t: 'challenge'; v: number; nonce: string }

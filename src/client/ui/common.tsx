@@ -36,13 +36,18 @@ export async function copy(text: string, what: string): Promise<void> {
   try { await navigator.clipboard.writeText(text); toast(`已复制${what}`); } catch { toast('复制失败，请手动选择'); }
 }
 
-export function Qr({ text }: { text: string }) {
+export function Qr({ text, label = '连接二维码' }: { text: string; label?: string }) {
   const q = qrcode(0, 'M');
   q.addData(text); q.make();
   const n = q.getModuleCount();
   let d = '';
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x + 3} ${y + 3}h1v1h-1z`;
-  return <svg class="qr" viewBox={`0 0 ${n + 6} ${n + 6}`} role="img" aria-label="连接二维码"><rect width="100%" height="100%" fill="#fff" /><path d={d} fill="#000" /></svg>;
+  return <svg class="qr" viewBox={`0 0 ${n + 6} ${n + 6}`} role="img" aria-label={label}><rect width="100%" height="100%" fill="#fff" /><path d={d} fill="#000" /></svg>;
+}
+
+/** Six digits from an authenticator app. */
+export function Code({ value, set, label = '验证码' }: { value: string; set: (v: string) => void; label?: string }) {
+  return <label>{label}<input class="field" name="code" autocomplete="one-time-code" inputMode="numeric" maxLength={7} placeholder="验证器应用里的 6 位数字" value={value} onInput={(e) => set(e.currentTarget.value)} /></label>;
 }
 
 export const bytes = (n: number): string => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;

@@ -6,12 +6,13 @@ import { APP_NAME } from '../../shared/protocol.ts';
 import { recents } from '../core/recents.ts';
 import { callOnce, SignalError, Signaling } from '../core/signaling.ts';
 import type { SigState } from '../core/signaling.ts';
-import { bytes, day, Modal, toast, when } from './common.tsx';
+import { bytes, Code, copy, day, Modal, Qr, toast, when } from './common.tsx';
 import { Icon } from './icons.tsx';
 import { osLabel } from './platform.ts';
 
 const ERR: Record<string, string> = {
   offline: '无法连接服务器，请检查网络', 'bad-login': '用户名或密码不正确', disabled: '账号已停用或到期，请联系管理员', 'rate-limited': '尝试太频繁，请稍后再试',
+  code: '请输入验证码', 'bad-code': '验证码不正确或已用过，请等下一个再试',
   invite: '链接已失效或已被使用，请向管理员要一个新的', 'device-limit': '电脑数已达上限，请先在“账号”里移除不用的电脑', version: '版本不一致，请刷新网页或更新随控',
   invalid: '填写的内容不符合要求', exists: '用户名已存在', forbidden: '没有权限执行此操作', unavailable: '本机还没有上线，请稍后再试', login: '登录已失效，请重新登录',
 };
@@ -52,7 +53,7 @@ export interface LoginResult { token: string; name: string; admin?: boolean }
 export function Login({ server, setServer, device, done, note }: {
   server: string; setServer?: (url: string) => Promise<string | null>; device: () => NewDevice; done: (r: LoginResult) => void; note?: string;
 }) {
-  const [user, setUser] = useState(''), [pass, setPass] = useState(''), [url, setUrl] = useState(server), [change, setEdit] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const [user, setUser] = useState(''), [pass, setPass] = useState(''), [url, setUrl] = useState(server), [change, setEdit] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [code, setCode] = useState(''), [ask, setAsk] = useState(false);
   const [reset, setReset] = useState(false), edit = change || !server;
   const submit = async (e: Event) => {
     e.preventDefault(); setBusy(true); setErr('');
@@ -65,8 +66,10 @@ export function Login({ server, setServer, device, done, note }: {
         at = (await window.desk!.app!.state()).settings.server;
         setUrl(at); setEdit(false);
       }
-      done(await callOnce(at, 'login', { user, pass, device: device() }));
-    } catch (x) { setErr(errText(x)); } finally { setBusy(false); }
+      done(await callOnce(at, 'login', { user, pass, code: code || undefined, device: device() }));
+    } catch (x) {
+      if (x instanceof SignalError && x.code === 'code') { setAsk(true); setErr(''); } else { setErr(errText(x)); setCode(''); }
+    } finally { setBusy(false); }
   };
   return (
     <Gate title="登录">
@@ -75,8 +78,9 @@ export function Login({ server, setServer, device, done, note }: {
         {setServer && edit && <label>服务器地址<input class="field" name="server" placeholder="https://remote.example.com" value={url} onInput={(e) => setUrl(e.currentTarget.value)} spellcheck={false} /></label>}
         <label>用户名<input class="field" name="username" autocomplete="username" autocapitalize="off" spellcheck={false} value={user} onInput={(e) => setUser(e.currentTarget.value)} /></label>
         <label>密码<input class="field" name="password" type="password" autocomplete="current-password" value={pass} onInput={(e) => setPass(e.currentTarget.value)} /></label>
+        {ask && <Code value={code} set={setCode} />}
         {err && <p class="error" role="alert">{err}</p>}
-        <button class="primary wide" disabled={busy || !user.trim() || !pass}>{busy ? '正在登录…' : '登录'}</button>
+        <button class="primary wide" disabled={busy || !user.trim() || !pass || (ask && !code)}>{busy ? '正在登录…' : '登录'}</button>
       </form>
       <div class="actions between">
         <button class="quiet" onClick={() => setReset(!reset)}>没有账号或忘记密码</button>
@@ -158,8 +162,40 @@ function Password({ acc, close }: { acc: Account; close: () => void }) {
   );
 }
 
+function TwoStep({ acc, close }: { acc: Account; close: () => void }) {
+  const on = acc.me?.totp, [pass, setPass] = useState(''), [code, setCode] = useState(''), [set, setSet] = useState<{ secret: string; uri: string } | null>(null), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const submit = async (e: Event) => {
+    e.preventDefault(); setBusy(true); setErr('');
+    try {
+      if (on) { await acc.call('totpOff', { pass, code }); toast('两步验证已关闭'); close(); }
+      else if (!set) setSet(await acc.call('totp', { pass }));
+      else { await acc.call('totpOn', { code }); toast('两步验证已开启'); close(); }
+    } catch (x) { setCode(''); setErr(x instanceof SignalError && x.code === 'bad-login' ? '密码不正确' : errText(x)); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={on ? '关闭两步验证' : '开启两步验证'} close={close}>
+      <form class="stack" onSubmit={submit}>
+        {!set && <>
+          <p class="hint">{on ? '关闭后，只凭密码就能登录这个账号。' : '开启后，新设备登录时除了密码，还要输入手机验证器里的 6 位数字。已登录的设备不受影响。'}</p>
+          <input hidden autocomplete="username" value={acc.me?.name} readOnly />
+          <label>账号密码<input class="field" type="password" autocomplete="current-password" value={pass} onInput={(e) => setPass(e.currentTarget.value)} /></label>
+        </>}
+        {set && <>
+          <p>用验证器应用（如 Microsoft Authenticator）扫描二维码，再填入显示的数字。</p>
+          <Qr text={set.uri} label="两步验证二维码" />
+          <div class="actions between"><code class="secret">{set.secret.match(/.{1,4}/g)!.join(' ')}</code><button type="button" class="quiet" onClick={() => void copy(set.secret, '密钥')}>复制密钥</button></div>
+          <p class="hint">手机丢失后，需要重设密码才能登录，请妥善保管手机。</p>
+        </>}
+        {(on || set) && <Code value={code} set={setCode} />}
+        {err && <p class="error" role="alert">{err}</p>}
+        <div class="actions"><button type="button" onClick={close}>取消</button><button class="primary" disabled={busy || (!set && !pass) || ((!!set || !!on) && !code)}>{on ? '关闭' : set ? '开启' : '下一步'}</button></div>
+      </form>
+    </Modal>
+  );
+}
+
 export function AccountCard({ acc, user, server, signOut }: { acc: Account; user: string; server: string; signOut: () => void }) {
-  const [pw, setPw] = useState(false), me = acc.me;
+  const [pw, setPw] = useState(false), [two, setTwo] = useState(false), me = acc.me;
   const drop = (d: DeviceInfo) => { if (confirm(`移除“${d.name}”？它会立即退出登录。`)) acc.call('removeDevice', { id: d.id }).catch((e) => toast(errText(e))); };
   const leave = async () => {
     if (!confirm(window.desk ? '退出登录后，其他设备将无法连接这台电脑。确定退出？' : '确定退出登录？')) return;
@@ -173,7 +209,8 @@ export function AccountCard({ acc, user, server, signOut }: { acc: Account; user
       <dl class="facts">
         <dt>用户名</dt><dd>{user}{me?.label ? `（${me.label}）` : ''}</dd>
         <dt>服务器</dt><dd>{server.replace(/^https:\/\//, '')}</dd>
-        {me && <><dt>本月中转</dt><dd>{bytes(me.used)}{me.quota ? ` / ${bytes(me.quota)}` : ''}</dd>
+        {me && <><dt>两步验证</dt><dd>{me.totp ? '已开启' : '未开启'} <button class="quiet" onClick={() => setTwo(true)}>{me.totp ? '关闭' : '开启'}</button></dd>
+          <dt>本月中转</dt><dd>{bytes(me.used)}{me.quota ? ` / ${bytes(me.quota)}` : ''}</dd>
           <dt>电脑</dt><dd>{pcs}{me.maxDevices ? ` / ${me.maxDevices} 台` : ' 台'}</dd>
           {me.expires > 0 && <><dt>有效期至</dt><dd>{day(me.expires)}</dd></>}</>}
       </dl>
@@ -184,6 +221,8 @@ export function AccountCard({ acc, user, server, signOut }: { acc: Account; user
       ))}</ul></div>}
       {window.desk && me?.admin && <p class="hint">管理账号：用浏览器打开 {server.replace(/^https:\/\//, '')} 并登录。</p>}
       <div class="actions"><button onClick={() => setPw(true)} disabled={!me}>修改密码</button><button class="danger" onClick={() => void leave()}>退出登录</button></div>
+      {me?.admin && !me.totp && <p class="hint">管理员账号能管理所有客户，建议开启两步验证。</p>}
+      {two && <TwoStep acc={acc} close={() => setTwo(false)} />}
       {pw && <Password acc={acc} close={() => setPw(false)} />}
     </section>
   );

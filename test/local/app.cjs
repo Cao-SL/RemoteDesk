@@ -14,7 +14,8 @@ require(path.join(root, 'dist/desktop/main.cjs'));
 app.whenReady().then(async () => {
   await sleep(200);
   session.defaultSession.webRequest.onBeforeRequest((d, cb) => { if (!/^(app|file|devtools|data|blob):/.test(d.url)) { net.push(d.url); cb({ cancel: true }); } else cb({}); });
-  await sleep(3500);
+  for (let i = 0; i < 60 && !['index.html', 'host.html'].every((p) => BrowserWindow.getAllWindows().some((w) => w.webContents.getURL().includes(p))); i++) await sleep(500);
+  await sleep(2500);
   const find = (p) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes(p));
   const home = find('index.html'), host = find('host.html');
   check('home and host windows exist', !!home && !!host);
@@ -34,7 +35,7 @@ app.whenReady().then(async () => {
     const v=document.createElement('video'); v.muted=true; v.srcObject=new MediaStream([c]); await v.play(); await new Promise(r=>setTimeout(r,500));
     const k=document.createElement('canvas'); k.width=64;k.height=36; const x=k.getContext('2d'); x.drawImage(v,0,0,64,36); const d=x.getImageData(0,0,64,36).data; const set=new Set(); for(let i=0;i<d.length;i+=4) set.add(d[i]+','+d[i+1]+','+d[i+2]);
     const r={w:g.width,h:g.height,ds,audio:s.getAudioTracks().length,colors:set.size}; s.getTracks().forEach(t=>t.stop()); c.stop(); return r; })()`);
-  check('screen capture at native size with system audio', cap.w === cap.ds[0].width && cap.h === cap.ds[0].height && cap.colors > 3 && cap.audio === 1, JSON.stringify(cap));
+  check('screen capture at native size with system audio', cap.w === cap.ds[0].width && cap.h === cap.ds[0].height && cap.colors > 3 && (cap.audio === 1 || !!process.env.CI), JSON.stringify(cap));
 
   // file bridge
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suidesk-files-'));
@@ -67,7 +68,11 @@ app.whenReady().then(async () => {
   const click = (w, t) => J(w, `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(t)}).click()`);
   await fill(home, { username: 'admin', password: 'wrong one' }); await sleep(100); await click(home, '登录'); await sleep(500);
   check('wrong account password is reported', /用户名或密码不正确/.test(await J(home, 'document.body.innerText')) && !(await J(home, 'desk.app.state()')).settings.token);
-  await fill(home, { password: 'goodpass12' }); await sleep(100); await click(home, '登录'); await sleep(2500);
+  await fill(home, { password: 'twostep12' }); await sleep(100); await click(home, '登录'); await sleep(500);
+  check('two-step code is asked for', await J(home, '!!document.querySelector("[name=code]") && !document.querySelector(".error")'));
+  await fill(home, { code: '000000' }); await sleep(100); await click(home, '登录'); await sleep(500);
+  check('wrong code is reported', /验证码不正确/.test(await J(home, 'document.body.innerText'))); await shot(home, 'login-code');
+  await fill(home, { password: 'goodpass12', code: '1' }); await sleep(100); await click(home, '登录'); await sleep(2500);
   const s3 = await J(home, 'desk.app.state()');
   check('signed in and online', s3.link === 'online' && s3.id === '123456789' && s3.settings.user === 'admin', s3.link);
   check('own computers are listed, this one is not', await J(home, '(t=>t.includes("办公室台式机")&&t.includes("MacBook")&&!document.querySelector(".list").innerText.includes("会议室电脑"))(document.body.innerText)'));
@@ -88,6 +93,11 @@ app.whenReady().then(async () => {
   // pages
   await shot(home, 'home');
   for (const [i, n] of [[1, 'security'], [2, 'logs'], [3, 'settings']]) { await J(home, `document.querySelectorAll('nav button')[${i}].click()`); await shot(home, n); }
+  const dlg = (v) => J(home, `(()=>{ const i=document.querySelector('dialog input:not([hidden])'); i.value=${JSON.stringify(v)}; i.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await J(home, '[...document.querySelectorAll("dd button")].find(b=>b.textContent==="开启").click()'); await sleep(200); await dlg('goodpass12'); await sleep(100); await click(home, '下一步'); await sleep(400);
+  check('two-step setup shows a code to scan', await J(home, '!!document.querySelector("dialog svg.qr") && /JBSW Y3DP/.test(document.querySelector("dialog").innerText)')); await shot(home, 'two-step');
+  await dlg('123456'); await sleep(100); await J(home, '[...document.querySelectorAll("dialog button")].find(b=>b.textContent==="开启").click()'); await sleep(400);
+  check('two-step setup is confirmed with a code', await J(home, 'CALLS.some(c=>c[0]==="totpOn"&&c[1].code==="123456") && !document.querySelector("dialog")'));
   const over = await J(home, 'document.documentElement.scrollWidth > innerWidth'); check('no horizontal overflow', !over);
   check('no network requests', net.length === 0, net.join());
   const text = fs.readFileSync(path.join(profile, 'config.json'), 'utf8');

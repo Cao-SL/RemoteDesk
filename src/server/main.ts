@@ -12,6 +12,7 @@ import type { WebSocket } from 'ws';
 import { MAX_WS_MESSAGE } from '../shared/protocol.ts';
 import type { IceServer } from '../shared/protocol.ts';
 import { Accounts, createSetup } from './accounts.ts';
+import { Backups } from './backup.ts';
 import { DeviceStore } from './devices.ts';
 import { Hub } from './hub.ts';
 import { ipBucket, isPublicV4, plainIp } from './limits.ts';
@@ -37,6 +38,14 @@ if (process.argv.includes('--setup-link')) {
   // Behind a proxy (TLS=off) the public address is plain https; override with PUBLIC_URL when it is not.
   const base = env.PUBLIC_URL?.replace(/\/+$/, '') || (plainHttp && env.PUBLIC_HOST ? `https://${env.PUBLIC_HOST}` : `https://${env.PUBLIC_HOST || 'localhost'}:${port}`);
   console.log(`管理员密码设置链接（24 小时内有效，只能用一次，请勿转发）：\n${base}/#join=${createSetup(dataDir)}.admin`);
+  process.exit(0);
+}
+
+const backupDir = resolve(env.BACKUP_DIR || join(dataDir, 'backups'));
+const restore = process.argv.indexOf('--restore');
+if (restore > 0) {
+  // Only while the service is stopped: a running one would write its own data over it.
+  console.log(`已从备份恢复: ${new Backups(dataDir, backupDir, () => {}).restore(process.argv[restore + 1] ?? 'latest')}\n恢复前的数据也已另存在 ${backupDir}`);
   process.exit(0);
 }
 
@@ -165,8 +174,10 @@ function onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
 
 const devices = new DeviceStore(join(dataDir, 'devices.json'));
 const accounts = new Accounts(join(dataDir, 'accounts.json'));
+const backups = new Backups(dataDir, backupDir, () => { devices.flush(); accounts.flush(); });
+backups.start(log);
 let turn: TurnServer | undefined;
-const hub = new Hub({ accounts, devices, iceServers, stopRelay: (id) => turn?.stopAccount(id), log });
+const hub = new Hub({ accounts, devices, backups, iceServers, stopRelay: (id) => turn?.stopAccount(id), log });
 
 const tlsOpts = plainHttp ? null : await tlsFiles();
 const server = tlsOpts ? https.createServer({ ...tlsOpts, minVersion: 'TLSv1.2' }, onRequest) : http.createServer(onRequest);

@@ -100,6 +100,7 @@ app.whenReady().then(async () => {
   // ---------- account, desktop browser ----------
   w = await mk(1280, 800, ''); check('stays signed in', /我的电脑/.test(await text(w)));
   await click(w, '账号管理'); await sleep(300); await shot(w, 'admin'); check('admin list', /明达贸易[\s\S]*已停用[\s\S]*未设密码/.test(await text(w)) && await fits(w));
+  check('last backup is shown', /最近备份/.test(await text(w))); await click(w, '下载备份'); await sleep(300); await shot(w, 'admin-backup'); await click(w, '取消');
   await click(w, '新建账号'); await fill(w, { name: '王 五' }); await click(w, '创建'); check('bad user name is explained', /用户名为 2 到 40/.test(await text(w)));
   await fill(w, { name: 'WangWu', label: '王五', until: '2027-06-30' }); await shot(w, 'admin-new'); await click(w, '创建'); await sleep(300);
   const sent = await J(w, 'CALLS.find(c=>c[0]==="addUser")[1]'); check('new account limits', sent.maxDevices === 5 && sent.quota === 100 * 2 ** 30 && new Date(sent.expires).getDate() === 30 && sent.disabled === false, JSON.stringify(sent));

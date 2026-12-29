@@ -35,6 +35,32 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -qy xvfb libxtst6
           xvfb-run -a -s '-screen 0 1280x800x24' npm run test:e2e
 
+  # The desktop app's own screens, capture and file access, with a pretend server inside the page.
+  ui:
+    strategy:
+      fail-fast: false
+      matrix: { part: [app, viewer] }
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx install-electron
+      - run: npm run build
+      - shell: bash
+        run: |
+          mkdir -p dist/test
+          npx electron test/local/${{ matrix.part }}.cjs 2>&1 | tee dist/test/log.txt
+          exit ${PIPESTATUS[0]}
+      - if: failure()
+        shell: bash
+        run: grep -aE "FAIL|ABORT|Error|\[page\]" dist/test/log.txt | tail -c 3000 | awk '{gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0}' | sed 's/^/::error title=log::/'; echo
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "ui-${{ matrix.part }}", path: dist/test, if-no-files-found: ignore }
+
   # Two computers behind two routers: hole punching, relay fallback, UDP blocked, recovery after an outage.
   nat:
     strategy:

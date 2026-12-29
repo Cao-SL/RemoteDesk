@@ -40,6 +40,7 @@ main { overflow: auto; padding: 22px; } .cols { display: grid; grid-template-col
 .code .pw { font-family: Consolas, "SF Mono", Menlo, monospace; font-size: 23px; } .me .actions { justify-content: flex-start; }
 .list { margin: -4px -8px; } .item { flex: 1; white-space: normal; display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; min-height: 44px; padding: 8px; text-align: left; background: none; border-radius: 8px; } button.item:hover { background: var(--soft); border-color: transparent; }
 .recent { display: flex; align-items: center; gap: 6px; } .tag { font-size: 12px; padding: 1px 7px; border-radius: 5px; color: var(--accent); background: var(--soft); }
+.secret { font-size: 13px; overflow-wrap: anywhere; user-select: all; }
 .qr { width: min(260px, 70vw); margin: 0 auto; display: block; border-radius: 8px; }
 .scroll { overflow-x: auto; } table { width: 100%; border-collapse: collapse; font-size: 13.5px; } th, td { padding: 8px 10px 8px 0; text-align: left; border-bottom: 1px solid var(--line); } th { color: var(--dim); font-weight: 500; } tr.failed td, tr.denied td { color: var(--bad); }
 dialog { padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); width: min(400px, calc(100vw - 32px)); } dialog::backdrop { background: #0009; } .modal { display: flex; flex-direction: column; gap: 14px; padding: 20px; }

@@ -23,6 +23,8 @@ export interface Me {
   /** 0 means unlimited. Bytes relayed per calendar month. */
   quota: number; used: number;
   maxDevices: number;
+  /** Two-step verification is on. */
+  totp: boolean;
 }
 
 export interface DeviceInfo { id: string; name: string; os: string; kind: DeviceKind; code: string; online: boolean; seen: number; self: boolean }
@@ -32,22 +34,29 @@ export interface UserInfo extends Limits {
   id: string; name: string; admin: boolean; used: number; created: number; seen: number;
   /** False until the owner has opened the invitation and chosen a password. */
   active: boolean;
+  totp: boolean;
   computers: number; online: number;
 }
 
 /** Requests over the signaling connection. Only `login` and `claim` work before signing in. */
 export interface Ops {
-  login: { in: { user: string; pass: string; device: NewDevice }; out: { token: string; name: string } };
+  login: { in: { user: string; pass: string; code?: string; device: NewDevice }; out: { token: string; name: string } };
   /** Opens an invitation (or the administrator's setup link): choose a password and sign in. */
   claim: { in: { invite: string; pass: string; device: NewDevice }; out: { token: string; name: string; admin: boolean } };
   logout: { in: {}; out: {} };
   password: { in: { old: string; pass: string; others: boolean }; out: {} };
+  /** Two-step verification: get a secret, confirm it with a first code, switch it off again. */
+  totp: { in: { pass: string }; out: { secret: string; uri: string } };
+  totpOn: { in: { code: string }; out: {} };
+  totpOff: { in: { pass: string; code: string }; out: {} };
   /** Also subscribes to changes. */
   devices: { in: {}; out: DeviceInfo[] };
   removeDevice: { in: { id: string }; out: {} };
   rename: { in: { name: string }; out: {} };
   assist: { in: {}; out: { ticket: string; until: number } };
-  users: { in: {}; out: { users: UserInfo[]; online: number; sessions: number } };
+  users: { in: {}; out: { users: UserInfo[]; online: number; sessions: number; backup: number } };
+  /** Everything needed to restore the service. Asks for the password again, as it holds everyone's password hashes. */
+  backup: { in: { pass: string; code?: string }; out: { name: string; text: string } };
   addUser: { in: { name: string } & Limits; out: { id: string; invite: string } };
   editUser: { in: { id: string } & Limits; out: {} };
   /** New invitation for an existing account; signed-in devices stay signed in. */
