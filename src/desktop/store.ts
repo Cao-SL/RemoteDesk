@@ -12,6 +12,8 @@ export interface Persisted {
   trusted: TrustedDevice[];
   /** host -> SHA-256 fingerprint of a self-signed server certificate the user has approved. */
   pins: Record<string, string>;
+  /** Private device key when it is shared with the Windows service; otherwise the host window keeps a key of its own that cannot be exported. */
+  key: JsonWebKey | null;
 }
 
 /** Address built into this copy of the app (see scripts/build.mjs), so users never have to type one. */
@@ -24,7 +26,7 @@ const defaults = (): Persisted => ({
     rotateAfterSession: true, confirm: false, localPriority: true, forceRelay: false, upnp: true, autoStart: false,
     perms: { control: true, clipboard: true, files: true, audio: true },
   },
-  id: '', perm: null, trusted: [], pins: {},
+  id: '', perm: null, trusted: [], pins: {}, key: null,
 });
 
 /** Secrets are wrapped with DPAPI / Keychain / libsecret, so copying the config file elsewhere is not enough. */
@@ -37,20 +39,32 @@ function unwrap(s: unknown): string {
 
 export class Store {
   data: Persisted;
+  /** First start of this installation. */
+  fresh = true;
+  onSave: () => void = () => {};
+  #memory = false;
   #file = join(app.getPath('userData'), 'config.json');
   #log = join(app.getPath('userData'), 'connections.jsonl');
 
-  constructor() {
+  /** `machine`: settings handed over by the Windows service; nothing of them is written to disk here. */
+  constructor(machine?: string) {
     const d = defaults();
     this.data = d;
+    if (machine !== undefined) {
+      const j = JSON.parse(machine) as Persisted;
+      this.data = { ...d, ...j, settings: { ...d.settings, ...j.settings } };
+      this.fresh = false; this.#memory = true;
+      return;
+    }
     if (!existsSync(this.#file)) return;
+    this.fresh = false;
     try {
       const j = JSON.parse(readFileSync(this.#file, 'utf8'));
       const s = { ...d.settings, ...j.settings, perms: { ...d.settings.perms, ...j.settings?.perms } };
       const hash = unwrap(j.perm?.hash);
       this.data = {
         settings: { ...s, accessKey: undefined, server: s.server || builtIn(), token: unwrap(j.settings?.token) }, id: String(j.id ?? ''),
-        perm: hash ? { id: String(j.perm.id), hash } : null, trusted: Array.isArray(j.trusted) ? j.trusted : [], pins: j.pins ?? {},
+        perm: hash ? { id: String(j.perm.id), hash } : null, trusted: Array.isArray(j.trusted) ? j.trusted : [], pins: j.pins ?? {}, key: j.key ? JSON.parse(unwrap(j.key) || 'null') : null,
       };
     } catch (e) {
       console.error('config unreadable, starting fresh', e);
@@ -58,14 +72,17 @@ export class Store {
     }
   }
   save(): void {
+    if (this.#memory) return;
     const d = this.data;
-    const out = { ...d, settings: { ...d.settings, token: wrap(d.settings.token) }, perm: d.perm && { id: d.perm.id, hash: wrap(d.perm.hash) } };
+    const out = { ...d, key: d.key && wrap(JSON.stringify(d.key)), settings: { ...d.settings, token: wrap(d.settings.token) }, perm: d.perm && { id: d.perm.id, hash: wrap(d.perm.hash) } };
     mkdirSync(app.getPath('userData'), { recursive: true });
     writeFileSync(this.#file + '.tmp', JSON.stringify(out, null, 1), { mode: 0o600 });
     renameSync(this.#file + '.tmp', this.#file);
+    this.onSave();
   }
   log(e: LogEntry): void {
     try {
+      mkdirSync(app.getPath('userData'), { recursive: true });
       if (existsSync(this.#log) && statSync(this.#log).size > 1 << 20) renameSync(this.#log, this.#log + '.1');
       appendFileSync(this.#log, JSON.stringify(e) + '\n', { mode: 0o600 });
     } catch (err) { console.error('log', err); }

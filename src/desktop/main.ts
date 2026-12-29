@@ -9,14 +9,17 @@ import { pathToFileURL } from 'node:url';
 import tls from 'node:tls';
 import { passwordProblem } from '../shared/account.ts';
 import { generatePassword, stretchPassword } from '../shared/auth.ts';
+import { createSharedKey } from '../shared/identity.ts';
 import { b64 } from '../shared/bytes.ts';
 import type { AppState, Desk, HostConfig, HostLink, HostSessionInfo, Settings, ViewerLaunch } from '../shared/desk.ts';
 import { APP_NAME, formatId, ID_RE, MAX_CLIP, normalizeId, safeLabel } from '../shared/protocol.ts';
-import type { InputMsg, Shortcut } from '../shared/protocol.ts';
+import type { DisplayInfo, InputMsg, Shortcut } from '../shared/protocol.ts';
 import * as files from './files.ts';
-import { InputController, listDisplays } from './input/controller.ts';
+import { InputController, listDisplays as ownDisplays, placedDisplays } from './input/controller.ts';
+import type { Placed } from './input/controller.ts';
 import type { Injector } from './input/types.ts';
 import { mapPort, unmapAll, unmapPort } from './portmap.ts';
+import { SystemService } from './service.ts';
 import { Store } from './store.ts';
 
 if (process.env.SUIDESK_PROFILE) app.setPath('userData', process.env.SUIDESK_PROFILE);
@@ -26,6 +29,10 @@ app.enableSandbox();
 app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
+/** Started by the Windows service under its own account while nobody is signed in: no windows, only the connection. */
+const MACHINE = process.argv.includes('--machine-host');
+if (MACHINE) app.disableHardwareAcceleration();
+
 const ORIGIN = 'app://suidesk';
 const webRoot = join(__dirname, '../desk-web');
 type Role = Desk['role'];
@@ -33,6 +40,7 @@ const roles = new Map<number, Role>();
 const launches = new Map<number, ViewerLaunch>();
 
 let store: Store;
+let service: SystemService | null = null;
 let input: InputController;
 let main: BrowserWindow | null = null, host: BrowserWindow | null = null, bar: BrowserWindow | null = null, tray: Tray | null = null;
 let link: HostLink = 'connecting', sessions: HostSessionInfo[] = [];
@@ -48,7 +56,7 @@ function createWindow(role: Role, page: string, o: Electron.BrowserWindowConstru
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false,
       backgroundThrottling: role === 'app', devTools: !app.isPackaged,
-      additionalArguments: [`--desk-role=${role}`, `--desk-platform=${process.platform}`, `--desk-elevated=${input.elevated ? 1 : 0}`],
+      additionalArguments: [`--desk-role=${role}`, `--desk-platform=${process.platform}`],
     },
   });
   const wcId = w.webContents.id;
@@ -90,6 +98,7 @@ function openViewer(id: string, password?: string, ticket?: string): void {
 
 /** Always visible to the person at the machine, and never part of the picture that is sent out. */
 function updateBar(): void {
+  if (MACHINE) { service!.note(sessions.length ? `正在被远程控制：${sessions.map((s) => s.name).join('、')}` : ''); return; }
   if (!sessions.length) { bar?.destroy(); bar = null; return; }
   if (bar) { bar.webContents.send('bar:sessions', sessions); return; }
   const a = screen.getPrimaryDisplay().workArea;
@@ -121,14 +130,90 @@ function refreshTray(): void {
   ]));
 }
 
+// ---------- the Windows service ----------
+
+const feed = () => MACHINE || !!service?.secure;
+const elevated = () => input.elevated || !!service?.ready;
+const listDisplays = (): DisplayInfo[] => {
+  if (!MACHINE) return ownDisplays();
+  const m = service!.primary;
+  return m ? [{ id: 'console', name: '显示器', primary: true, width: m.w, height: m.h }] : [];
+};
+/** The protected desktop only appears on the main monitor, whichever one is being watched. */
+function placed(): Placed[] {
+  const m = feed() ? service!.primary : undefined, at = m && { x: m.x, y: m.y, width: m.w, height: m.h };
+  if (MACHINE) return at ? [{ id: 'console', ...at }] : [];
+  return at ? placedDisplays().map((d) => ({ id: d.id, ...at })) : placedDisplays();
+}
+
+let handing: NodeJS.Timeout | undefined;
+/** What the service needs to answer in our place after sign-out. */
+function handOver(): void {
+  if (MACHINE || !service?.unattended) return;
+  clearTimeout(handing);
+  handing = setTimeout(() => {
+    const { settings, id, trusted, pins, key } = store.data, perm = store.data.perm?.id === id ? store.data.perm : null;
+    void service!.setConfig(JSON.stringify({ on: settings.allowRemote && !!settings.token && !!key && !!(perm || trusted.length), settings, id, perm, trusted, pins, key }));
+  }, 300);
+}
+async function takeOver(): Promise<void> { if (!MACHINE && service?.unattended) { await service.hosting(true); handOver(); } }
+
+async function startService(): Promise<void> {
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  service = new SystemService();
+  let was = false;
+  service.onChange = () => {
+    if (store && service!.ready && !was) void takeOver();
+    was = service!.ready;
+    if (store) { pushHost(); push(); }
+  };
+  service.onSecure = () => pushHost();
+  service.onMonitors = () => { if (MACHINE) host?.webContents.send('host:displays', listDisplays()); };
+  service.onFrame = (f) => host?.webContents.send('host:feed', f);
+  service.onKick = () => host?.webContents.send('host:kick', '*');
+  service.start();
+  for (let i = 0; i < (MACHINE ? 600 : 15) && !service.ready; i++) await new Promise((r) => setTimeout(r, 100));
+  if (!MACHINE) return;
+  if (!service.machine || !service.config) { app.exit(1); return; }
+  service.agent(true);
+  for (let i = 0; i < 200 && !service.primary; i++) await new Promise((r) => setTimeout(r, 100));
+}
+
+const online = async () => { for (let i = 0; i < 200; i++) { if (link === 'online' && store.data.id) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
+
+async function setUnattended(password: string | null): Promise<string | null> {
+  if (!service?.ready) return '需要安装版随控，便携版不支持';
+  if (password === null) { await service.off(); push(); return null; }
+  const bad = passwordProblem(password, '永久密码');
+  if (bad) return bad;
+  if (store.data.settings.confirm) return '登录前没有人能点“允许”。请先关闭“连接前需要我确认”';
+  if (!store.data.key) {
+    // The old key cannot leave its window, so this computer gets a new one, and with it a new device code.
+    Object.assign(store.data, { key: await createSharedKey(), id: '', perm: null, trusted: [] });
+    store.save();
+    link = 'connecting'; setSessions([]); host?.destroy(); createHost();
+  }
+  if (!(await online())) return '还没有连上服务器，请稍后再试';
+  store.data.perm = { id: store.data.id, hash: b64(await stretchPassword(password, store.data.id)) };
+  store.data.trusted = [];
+  store.save(); pushHost();
+  const code = await new Promise<number | null>((res) => {
+    const c = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', 'exit (Start-Process -FilePath $env:SUIDESK_SVC -ArgumentList "enable",$env:SUIDESK_SID -Verb RunAs -Wait -PassThru).ExitCode'], { env: { ...process.env, SUIDESK_SVC: join(process.resourcesPath, 'service', 'SuiDeskService.exe'), SUIDESK_SID: service!.sid }, windowsHide: true });
+    c.on('exit', res); c.on('error', () => res(null));
+  });
+  if (code !== 0 || !(await service.refresh())) { push(); return '没有获得管理员许可，未开启。永久密码已更新'; }
+  await takeOver(); push();
+  return null;
+}
+
 // ---------- state ----------
 
 const permHash = () => (store.data.perm && store.data.perm.id === store.data.id ? store.data.perm.hash : null);
 
-const hostConfig = (): HostConfig => ({ settings: store.data.settings, secrets: { temp: tempHash, perm: permHash() }, trusted: store.data.trusted.map((t) => t.pub) });
+const hostConfig = (): HostConfig => ({ settings: store.data.settings, secrets: { temp: tempHash, perm: permHash() }, trusted: store.data.trusted.map((t) => t.pub), feed: feed(), machine: MACHINE, cad: !!service?.ready, elevated: elevated() });
 
 const appState = (): AppState => ({
-  version: app.getVersion(), platform: process.platform, elevated: input.elevated, settings: store.data.settings, link, id: link === 'online' ? store.data.id : '',
+  version: app.getVersion(), platform: process.platform, elevated: elevated(), service: !!service?.ready, unattended: !!service?.unattended, ownKey: !store.data.key, settings: store.data.settings, link, id: link === 'online' ? store.data.id : '',
   tempPassword: tempPlain, hasPermanent: !!permHash(), permanentStale: !!store.data.perm && !permHash(), sessions, trusted: store.data.trusted,
 });
 
@@ -158,6 +243,7 @@ function update(s: Partial<Settings>): void {
 function setSessions(l: HostSessionInfo[]): void {
   sessions = l;
   input.watch(l.length > 0);
+  if (!MACHINE) service?.agent(l.length > 0);
   if (l.length && blocker < 0) blocker = powerSaveBlocker.start('prevent-display-sleep');
   if (!l.length && blocker >= 0) { powerSaveBlocker.stop(blocker); blocker = -1; }
   updateBar(); push();
@@ -252,6 +338,9 @@ async function ask(title: string, message: string, detail: string, ok: string): 
 
 function wireIpc(): void {
   handle('host', 'host:ready', () => hostConfig());
+  handle('host', 'host:key', () => store.data.key);
+  listen('host', 'host:capture', (_e, on: boolean, fps: number) => service?.capture(!!on, Number(fps) || 15));
+  listen('host', 'host:drawn', () => service?.drawn());
   listen('host', 'host:status', (_e, l: HostLink, id: string) => {
     link = l;
     if (l === 'need-login' && store.data.settings.token) { setLogin('', ''); return; } // removed or signed out elsewhere
@@ -264,8 +353,8 @@ function wireIpc(): void {
   listen('host', 'host:password-failed', (_e, n: number) => { if (n % 5 === 0) void rotateTemp(); });
   listen('host', 'host:session-ended', (_e, kind: string) => { if (kind === 'temp' && store.data.settings.rotateAfterSession) void rotateTemp(); });
   listen('host', 'host:log', (_e, l) => store.log({ at: Date.now(), ...(l as object) } as any));
-  handle('host', 'host:ask-connect', (_e, n: string, os: string, ip: string) => ask('远程连接请求', `“${safeLabel(n)}” 请求控制这台电脑`, `系统：${safeLabel(os, 20)}\n来源地址：${ip}\n\n30 秒内未处理将自动拒绝。`, '允许'));
-  handle('host', 'host:ask-trust', (_e, n: string, os: string) => ask('信任设备请求', `允许 “${safeLabel(n)}” 以后免密控制这台电脑？`, `系统：${safeLabel(os, 20)}\n\n可以随时在“安全”页取消信任。`, '信任'));
+  handle('host', 'host:ask-connect', (_e, n: string, os: string, ip: string) => !MACHINE && ask('远程连接请求', `“${safeLabel(n)}” 请求控制这台电脑`, `系统：${safeLabel(os, 20)}\n来源地址：${ip}\n\n30 秒内未处理将自动拒绝。`, '允许'));
+  handle('host', 'host:ask-trust', (_e, n: string, os: string) => !MACHINE && ask('信任设备请求', `允许 “${safeLabel(n)}” 以后免密控制这台电脑？`, `系统：${safeLabel(os, 20)}\n\n可以随时在“安全”页取消信任。`, '信任'));
   listen('host', 'host:trust', (_e, d: { pub: string; name: string; os: string }) => {
     store.data.trusted = [...store.data.trusted.filter((t) => t.pub !== d.pub), { pub: String(d.pub), name: safeLabel(d.name), os: safeLabel(d.os, 20), added: Date.now() }];
     store.save(); pushHost(); push();
@@ -305,6 +394,7 @@ function wireIpc(): void {
     store.save(); pushHost(); push();
     return null;
   });
+  handle('app', 'app:set-unattended', (_e, p: string | null) => setUnattended(p === null ? null : String(p)));
   listen('app', 'app:rotate', () => void rotateTemp());
   listen('app', 'app:kick', (_e, sid: string) => host?.webContents.send('host:kick', String(sid)));
   listen('app', 'app:untrust', (_e, p: string) => { store.data.trusted = store.data.trusted.filter((t) => t.pub !== p); store.save(); pushHost(); push(); });
@@ -334,7 +424,10 @@ function wireIpc(): void {
 
 async function createInjector(): Promise<Injector> {
   try {
-    if (process.platform === 'win32') return (await import('./input/win.ts')).createWindowsInjector();
+    if (process.platform === 'win32') {
+      const i = (await import('./input/win.ts')).createWindowsInjector((l) => !!service?.input(l));
+      return MACHINE ? { ...i, lock: () => service!.lock() } : i;
+    }
     if (process.platform === 'darwin') { systemPreferences.isTrustedAccessibilityClient(true); return (await import('./input/mac.ts')).createMacInjector(); }
     return (await import('./input/linux.ts')).createLinuxInjector();
   } catch (e) {
@@ -402,14 +495,19 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', showMain);
   app.on('activate', showMain);
-  app.on('window-all-closed', () => { if (process.platform === 'linux' && !main) app.quit(); });
+  app.on('window-all-closed', () => { if (MACHINE) return; if (process.platform === 'linux' && !main) app.quit(); });
   app.on('before-quit', () => { quitting = true; host?.webContents.send('host:kick', '*'); });
   // Do not leave open ports behind on the router.
   let closed = false;
   app.on('will-quit', (e) => { if (closed) return; e.preventDefault(); closed = true; void Promise.race([unmapAll(), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.quit()); });
   void app.whenReady().then(async () => {
-    store = new Store();
-    input = new InputController(await createInjector());
+    await startService();
+    store = new Store(MACHINE ? service!.config! : undefined);
+    if (store.fresh && process.platform === 'win32') { store.data.key = await createSharedKey(); store.save(); }
+    store.onSave = handOver;
+    input = new InputController(await createInjector(), placed);
+    input.onCad = () => service?.ctrlAltDel();
+    await takeOver();
     input.localPriority = store.data.settings.localPriority;
     input.onLocalActive = (v) => host?.webContents.send('host:local-active', v);
     input.onCursor = (c) => host?.webContents.send('host:cursor', c);
@@ -421,6 +519,9 @@ else {
     const displays = () => host?.webContents.send('host:displays', listDisplays());
     screen.on('display-added', displays); screen.on('display-removed', displays); screen.on('display-metrics-changed', displays);
     createHost();
+    if (MACHINE) return;
+    // The path changes when an installation moves, e.g. from the user's folder to Program Files.
+    if (store.data.settings.autoStart && app.isPackaged) app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] });
     buildTray();
     watchClipboard();
     if (!process.argv.includes('--hidden')) showMain();

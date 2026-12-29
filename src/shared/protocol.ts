@@ -69,9 +69,11 @@ export type Quality = 'smooth' | 'balanced' | 'sharp' | 'original';
 export interface HostInfo {
   name: string; platform: string; displays: DisplayInfo[]; display: string;
   perms: Permissions; elevated: boolean;
+  /** Ctrl+Alt+Del is available (Windows with the installed service). */
+  cad?: boolean;
 }
 
-export type Shortcut = 'task-manager' | 'lock' | 'desktop' | 'alt-tab' | 'alt-f4' | 'win' | 'explorer' | 'run';
+export type Shortcut = 'task-manager' | 'lock' | 'desktop' | 'alt-tab' | 'alt-f4' | 'win' | 'explorer' | 'run' | 'cad';
 
 /** viewer -> host, reliable */
 export type ToHost =
@@ -152,7 +154,7 @@ export function parseToHost(raw: unknown): ToHost | null {
     case 'clip': return typeof m.text === 'string' && m.text.length <= MAX_CLIP ? { t: 'clip', text: m.text } : null;
     case 'trust': return typeof m.pub === 'string' && m.pub.length <= 200 ? { t: 'trust', pub: m.pub } : null;
     case 'shortcut':
-      return ['task-manager', 'lock', 'desktop', 'alt-tab', 'alt-f4', 'win', 'explorer', 'run'].includes(m.k) ? { t: 'shortcut', k: m.k } : null;
+      return ['task-manager', 'lock', 'desktop', 'alt-tab', 'alt-f4', 'win', 'explorer', 'run', 'cad'].includes(m.k) ? { t: 'shortcut', k: m.k } : null;
     case 'audio': return typeof m.on === 'boolean' ? { t: 'audio', on: m.on } : null;
     case 'ping': return num(m.n, 0, Number.MAX_SAFE_INTEGER) ? { t: 'ping', n: m.n } : null;
     default: return null;

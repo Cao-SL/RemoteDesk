@@ -1,0 +1,43 @@
+name: service
+on:
+  push:
+    paths: ["native/**", "src/desktop/**", "src/client/core/**", "test/net/service.ts", "test/net/update.ts", "electron-builder.yml", "scripts/**", ".github/workflows/service.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  SUIDESK_NET_TEST: "1"
+
+jobs:
+  # Really installs the Windows version, locks the screen and signs in again from the other side.
+  installed:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx install-electron
+      - run: npm run build
+      # The test drives the real program, which released versions do not allow.
+      - run: npx electron-builder --win nsis -c.electronFuses.enableNodeCliInspectArguments=true -c.compression=store
+      - shell: powershell
+        run: |
+          $p = Start-Process -FilePath (Get-ChildItem release\SuiDesk-Setup-*.exe).FullName -ArgumentList '/S' -Wait -PassThru
+          "installer: $($p.ExitCode)"
+          Get-Service SuiDesk*
+          Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='SuiDesk'} -ErrorAction SilentlyContinue | Format-List TimeCreated,Message
+      - shell: powershell
+        run: |
+          $pw = 'Rd' + -join ((48..57)+(97..122) | Get-Random -Count 12 | % {[char]$_}) + '7Q'
+          net user $env:USERNAME $pw | Out-Null
+          "::add-mask::$pw"
+          "WIN_PASSWORD=$pw" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - run: node test/net/service.ts
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: service, path: test-output, if-no-files-found: ignore }

@@ -250,7 +250,7 @@ export class ViewerSession {
       case 'cur': this.#ev.cursor(Number(m.x) || 0, Number(m.y) || 0); return;
       case 'local-active': this.#ev.localActive(!!m.on); return;
       case 'blocked':
-        this.#ev.notice(m.reason === 'elevated' ? '对方前台是管理员权限的窗口，需在对方电脑上以管理员身份运行随控才能操作' : '对方正处于锁屏或 UAC 安全桌面，暂时无法显示和操作');
+        this.#ev.notice(m.reason === 'elevated' ? '对方前台是管理员权限的窗口。对方改用安装版随控后就能操作' : '对方正处于锁屏或管理员确认窗口。对方改用安装版随控后就能显示和操作');
         return;
       case 'capture-error': this.#ev.notice(String(m.message).slice(0, 200)); return;
       case 'trusted': this.#o.hostPub = m.hostPub; this.#ev.trusted(m.hostPub); return;

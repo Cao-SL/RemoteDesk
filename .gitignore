@@ -6,3 +6,4 @@ data/
 .env
 test-output/
 build.local.json
+update-key.local.pem

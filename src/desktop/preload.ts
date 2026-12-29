@@ -19,7 +19,8 @@ if (role === 'host') desk.host = {
   askConnect: (n, o, ip) => call('host:ask-connect', n, o, ip), askTrust: (n, o) => call('host:ask-trust', n, o), trust: (d) => tell('host:trust', d),
   displays: () => call('host:displays'), selectDisplay: (id) => call('host:select-display', id),
   input: (sid, d, m) => tell('host:input', sid, d, m), shortcut: (k) => tell('host:shortcut', k), releaseInput: (sid) => tell('host:release-input', sid),
-  setClipboard: (t) => tell('host:set-clipboard', t), elevated: arg('desk-elevated') === '1',
+  setClipboard: (t) => tell('host:set-clipboard', t),
+  key: () => call('host:key'), capture: (v, fps) => tell('host:capture', v, fps), drawn: () => tell('host:drawn'),
   fs: {
     list: (p) => call('fs:list', p), openRead: (p) => call('fs:open-read', p), read: (h) => call('fs:read', h),
     openWrite: (d, n, s) => call('fs:open-write', d, n, s), write: (h, d) => call('fs:write', h, d), close: (h, c) => call('fs:close', h, c),
@@ -27,7 +28,7 @@ if (role === 'host') desk.host = {
 };
 if (role === 'app') desk.app = {
   state: () => call('app:state'), onState: (fn) => on('app:state', fn), update: (s) => call('app:update', s), setServer: (u) => call('app:set-server', u), setLogin: (t, u) => call('app:set-login', t, u),
-  setPermanent: (p) => call('app:set-permanent', p), rotate: () => tell('app:rotate'), kick: (s) => tell('app:kick', s), untrust: (p) => tell('app:untrust', p),
+  setPermanent: (p) => call('app:set-permanent', p), setUnattended: (p) => call('app:set-unattended', p), rotate: () => tell('app:rotate'), kick: (s) => tell('app:kick', s), untrust: (p) => tell('app:untrust', p),
   logs: () => call('app:logs'), openViewer: (id, p, t) => tell('app:open-viewer', id, p, t), relaunchElevated: () => tell('app:elevate'),
 };
 if (role === 'viewer') desk.viewer = {

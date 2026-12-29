@@ -22,7 +22,7 @@ const FAIL: Record<string, string> = {
 };
 const PHASE: Record<string, string> = { connecting: '正在连接服务器', auth: '正在验证身份', waiting: '等待对方确认', linking: '正在建立直连通道', reconnecting: '网络中断，正在重新连接' };
 const QUALITY: [Quality, string, string][] = [['smooth', '流畅', '优先帧率，适合弱网和视频'], ['balanced', '均衡', '按窗口大小自动缩放'], ['sharp', '清晰', '文字更锐利，占用更多带宽'], ['original', '原画', '原始分辨率，适合局域网']];
-const SHORTCUTS: [Shortcut, string][] = [['win', 'Win 键'], ['desktop', '显示桌面'], ['alt-tab', '切换窗口'], ['task-manager', '任务管理器'], ['explorer', '资源管理器'], ['run', '运行'], ['alt-f4', '关闭窗口'], ['lock', '锁定电脑']];
+const SHORTCUTS: [Shortcut, string][] = [['win', 'Win 键'], ['desktop', '显示桌面'], ['alt-tab', '切换窗口'], ['task-manager', '任务管理器'], ['explorer', '资源管理器'], ['run', '运行'], ['alt-f4', '关闭窗口'], ['lock', '锁定电脑'], ['cad', 'Ctrl+Alt+Del']];
 const ROUTE: Record<string, string> = { lan: '局域网直连', p2p: 'P2P 直连', relay: '服务器中转', '': '' };
 
 type Panel = '' | 'display' | 'shortcuts' | 'more' | 'files';
@@ -212,7 +212,7 @@ export function Viewer({ launch, exit }: { launch: ViewerLaunch; exit: () => voi
       )}
 
       {live && panel === 'display' && host && <div class="sheet"><h3>显示器</h3>{host.displays.map((d) => <button key={d.id} class={`item${d.id === host.display ? ' on' : ''}`} onClick={() => { ses.current?.setDisplay(d.id); setPanel(''); }}><span class="grow">{d.name}{d.primary ? '（主）' : ''}</span><small>{d.width}×{d.height}</small></button>)}</div>}
-      {live && panel === 'shortcuts' && <div class="sheet"><h3>快捷操作</h3><div class="grid">{SHORTCUTS.map(([k, n]) => <button key={k} onClick={() => { ses.current?.shortcut(k); setPanel(''); }}>{n}</button>)}</div>{host?.perms.clipboard && <button class="item" onClick={() => { void pasteHere(); setPanel(''); }}><Icon n="copy" />粘贴本机剪贴板到对方</button>}</div>}
+      {live && panel === 'shortcuts' && <div class="sheet"><h3>快捷操作</h3><div class="grid">{SHORTCUTS.filter(([k]) => k !== 'cad' || host?.cad).map(([k, n]) => <button key={k} onClick={() => { ses.current?.shortcut(k); setPanel(''); }}>{n}</button>)}</div>{host?.perms.clipboard && <button class="item" onClick={() => { void pasteHere(); setPanel(''); }}><Icon n="copy" />粘贴本机剪贴板到对方</button>}</div>}
       {live && panel === 'more' && (
         <div class="sheet">
           {narrow && <div class="grid">

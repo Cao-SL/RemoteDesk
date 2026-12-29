@@ -1,4 +1,4 @@
-import { createKeyPair, identityFrom } from '../../shared/identity.ts';
+import { createKeyPair, identityFrom, importKey } from '../../shared/identity.ts';
 import type { Identity } from '../../shared/identity.ts';
 
 function open(): Promise<IDBDatabase> {
@@ -25,5 +25,8 @@ export async function loadIdentity(name: 'host' | 'viewer'): Promise<Identity> {
   db.close();
   return identityFrom(pair);
 }
+
+/** `key`: shared by the parts of one installation; without it this window keeps its own. */
+export async function hostIdentity(key: JsonWebKey | null): Promise<Identity> { return key ? identityFrom(await importKey(key)) : loadIdentity('host'); }
 
 export const canUseIdentity = (): boolean => !!globalThis.crypto?.subtle && 'indexedDB' in globalThis;

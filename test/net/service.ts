@@ -1,0 +1,124 @@
+/**
+ * The installed Windows version with its service, on a throw-away machine: lock screen seen and unlocked from the other side,
+ * reachable after the program was closed, strangers kept away from the service. Needs the installer to have run already.
+ */
+import './guard.ts';
+import { execFileSync, spawn } from 'node:child_process';
+import { connect } from 'node:net';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { _electron, chromium } from 'playwright-core';
+import type { Page } from 'playwright-core';
+import { createAccounts, setupLink, signInDesktop } from './signin.ts';
+
+const APP = process.env.SUIDESK_APP ?? 'C:\\Program Files\\SuiDesk\\SuiDesk.exe', PW = 'Unattended-77', shots = 'test-output';
+mkdirSync(shots, { recursive: true });
+const tmp = (n: string) => mkdtempSync(join(tmpdir(), `suidesk-${n}-`));
+const until = async <T>(what: string, fn: () => Promise<T | false | null | undefined>, ms = 30_000): Promise<T> => {
+  let last: unknown;
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 300))) { try { const v = await fn(); if (v) return v; } catch (e) { last = e; } }
+  throw new Error(`timeout: ${what}${last ? ` (${last})` : ''}`);
+};
+const pass = (s: string) => console.log(`::notice::PASS ${s}`);
+const ps = (c: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', c], { encoding: 'utf8' }).trim();
+const running = (s: string) => ps(`(Get-Service ${s}).Status`) === 'Running';
+const desktopNow = () => ps(`Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32")] public static extern IntPtr OpenInputDesktop(uint f, bool i, uint a); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr h, int i, System.Text.StringBuilder b, int n, out int l);'; $d=[W.U]::OpenInputDesktop(0,$false,1); $b=New-Object Text.StringBuilder 200; $l=0; [void][W.U]::GetUserObjectInformationW($d,2,$b,400,[ref]$l); "$b"`);
+
+const PORT = 18543, url = `http://localhost:${PORT}`, srvEnv = { TLS: 'off', PORT: String(PORT), TURN_PORT: '13578', PUBLIC_HOST: 'localhost', DATA_DIR: tmp('srv') };
+const server = spawn(process.execPath, ['dist/server/server.mjs'], { env: { ...process.env, ...srvEnv }, stdio: 'inherit' });
+const profile = tmp('user');
+const launch = async () => {
+  const a = await _electron.launch({ executablePath: APP, args: [], env: { ...process.env, SUIDESK_SERVER: url, SUIDESK_PROFILE: profile } as Record<string, string> });
+  a.process().stderr?.on('data', (d) => { for (const l of String(d).split('\n')) if (/service|agent|error/i.test(l)) console.log('[app]', l); });
+  return { a, home: await until('home window', async () => a.windows().find((w) => w.url().includes('index.html'))) };
+};
+const browser = await chromium.launch({ channel: 'msedge' });
+let code = 0, user!: Page, app = await launch();
+const state = () => app.home.evaluate(() => window.desk!.app!.state());
+const shot = (n: string) => user.screenshot({ path: join(shots, `${n}.png`) });
+/** Coarse look at the remote picture, to tell whether it changed. */
+const look = () => user.evaluate(() => { const v = document.querySelector('video')!, c = document.createElement('canvas'); c.width = 64; c.height = 36; const x = c.getContext('2d')!; x.drawImage(v, 0, 0, 64, 36); return [...x.getImageData(0, 0, 64, 36).data].filter((_, i) => i % 4 !== 3); });
+const differs = (a: number[], b: number[]) => a.reduce((n, v, i) => n + (Math.abs(v - b[i]) > 24 ? 1 : 0), 0) / a.length;
+const open = async () => {
+  await user.reload();
+  await until('computer listed', () => user.locator('button.item:not([disabled])').count(), 60_000);
+  await user.locator('button.item:not([disabled])').first().click();
+  await user.getByLabel('密码', { exact: true }).fill(PW); await user.getByRole('button', { name: '连接', exact: true }).click();
+  await until('picture', () => user.evaluate(() => (document.querySelector('video')?.videoWidth ?? 0) > 0));
+};
+const pointer = async (fx: number, fy: number) => {
+  const b = (await user.locator('video').boundingBox())!;
+  await until('remote pointer', async () => {
+    await user.mouse.move(b.x + fx * b.width + Math.random() * 2, b.y + fy * b.height);
+    const [x, y, w, h] = ps('Add-Type -AssemblyName System.Windows.Forms; $p=[Windows.Forms.Cursor]::Position; $s=[Windows.Forms.Screen]::PrimaryScreen.Bounds; "$($p.X) $($p.Y) $($s.Width) $($s.Height)"').split(' ').map(Number);
+    return Math.abs(x / w - fx) < 0.02 && Math.abs(y / h - fy) < 0.02;
+  });
+};
+
+try {
+  await until('server', async () => (await fetch(`${url}/healthz`)).ok);
+  if (!running('SuiDesk')) throw new Error('service is not running');
+  // Any other program gets no answer.
+  const answer = await new Promise<string>((res) => { let t = ''; const s = connect('\\\\.\\pipe\\SuiDesk.Service', () => s.write('{"op":"hello","nonce":"0123456789abcdef"}\n')); s.on('data', (d) => { t += d; }); s.on('close', () => res(t)); s.on('error', () => res(t)); setTimeout(() => s.destroy(), 4000); });
+  if (answer) throw new Error(`the service talks to strangers: ${answer.slice(0, 80)}`);
+  const acl = ps(`(Get-Acl 'C:\\Program Files\\SuiDesk\\resources\\service\\SuiDeskService.exe').Access | Where-Object { $_.FileSystemRights -match 'Write|Modify|FullControl' -and $_.AccessControlType -eq 'Allow' } | ForEach-Object { $_.IdentityReference.Value }`).split(/\s*\r?\n\s*/);
+  if (acl.some((n) => /\\Users$|Everyone|Authenticated/i.test(n))) throw new Error(`service file is writable by ${acl.join()}`);
+  pass('service runs, ignores other programs, file is protected');
+
+  ({ user } = await createAccounts(browser, setupLink(srvEnv, url), 'alice'));
+  await signInDesktop(app.home, 'alice');
+  await until('online', async () => { const s = await state(); return s.link === 'online' && s.service; });
+  const err = await app.home.evaluate((p) => window.desk!.app!.setUnattended(p), PW);
+  if (err) throw new Error(`setUnattended: ${err}`);
+  const id = (await state()).id;
+  pass('reachable before sign-in switched on');
+
+  await open(); await pointer(0.3, 0.3); await pointer(0.7, 0.6); await shot('1-desktop');
+  pass('normal desktop: picture and pointer through the service');
+  const before = await look();
+  ps('rundll32.exe user32.dll,LockWorkStation');
+  await until('locked', async () => desktopNow() !== 'Default').catch((e) => { console.log('::warning::this machine cannot be locked: ' + e); });
+  const lockable = desktopNow() !== 'Default';
+  if (lockable) {
+    await until('lock screen in the picture', async () => differs(before, await look()) > 0.2);
+    await user.waitForTimeout(1500); await shot('2-locked');
+    pass(`lock screen is visible (${desktopNow()})`);
+    await user.locator('video').click(); await user.keyboard.press('Space'); await user.waitForTimeout(2500); await shot('3-prompt');
+    if (process.env.WIN_PASSWORD) {
+      await user.keyboard.type(process.env.WIN_PASSWORD, { delay: 40 }); await user.waitForTimeout(500); await shot('4-typed'); await user.keyboard.press('Enter');
+      await until('unlocked by typing the password remotely', async () => desktopNow() === 'Default');
+      await user.waitForTimeout(2500); await shot('5-unlocked'); await pointer(0.4, 0.4);
+      pass('unlocked from the other side; normal picture is back');
+    }
+  }
+  await user.getByLabel('断开连接').click();
+
+  await app.a.close();
+  await until('the service takes over', async () => running('SuiDeskHost'), 40_000);
+  pass('program closed: the service answers in its place');
+  await open(); await user.waitForTimeout(1500); await shot('6-no-program');
+  if (await user.locator('.files').count() || (await user.evaluate(() => document.querySelectorAll('[aria-label=文件传输]').length))) console.log('::warning::file button still shown');
+  await pointer(0.25, 0.7); await pointer(0.6, 0.35);
+  pass('picture and pointer without the program');
+  const who = ps(`Get-CimInstance Win32_Process -Filter "Name='SuiDesk.exe'" | ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User } | Sort-Object -Unique`);
+  if (who !== 'SuiDeskHost') throw new Error(`network part runs as ${who}`);
+  pass('the part that faces the network runs under its own account');
+
+  app = await launch();
+  await until('program takes over again', async () => (await state()).link === 'online' && !running('SuiDeskHost'), 40_000);
+  if ((await state()).id !== id) throw new Error('device code changed');
+  pass('program started again: same device code, service steps back');
+  await app.home.evaluate(() => window.desk!.app!.setUnattended(null)); await app.a.close();
+  await new Promise((r) => setTimeout(r, 9000));
+  if (running('SuiDeskHost')) throw new Error('still reachable after switching it off');
+  pass('switched off again');
+} catch (e) {
+  code = 1;
+  console.log('::error::FAIL ' + String((e as Error).stack).replace(/%/g, '%25').replace(/\n/g, '%0A').slice(0, 1500));
+  const log = (() => { try { return ps(`Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='SuiDesk'} -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Message.Substring(0,[Math]::Min(300,$_.Message.Length)) }`); } catch (x) { return String(x); } })();
+  console.log('::error::service log ' + log.replace(/%/g, '%25').replace(/\r?\n/g, '%0A').slice(0, 3000));
+  if (user) { await shot('fail').catch(() => {}); console.log('::error::page ' + (await user.innerText('body').catch(() => '')).replace(/\n/g, ' ').slice(0, 400)); }
+}
+await browser.close(); await app.a.close().catch(() => {}); server.kill();
+process.exit(code);

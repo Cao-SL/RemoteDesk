@@ -23,6 +23,9 @@ export function listDisplays(): DisplayInfo[] {
   }));
 }
 
+export interface Placed extends Rect { id: string }
+export const placedDisplays = (): Placed[] => screen.getAllDisplays().map((d) => ({ id: String(d.id), ...displayRect(d) }));
+
 const CHORDS: Partial<Record<Shortcut, string[]>> = {
   'task-manager': ['ControlLeft', 'ShiftLeft', 'Escape'], desktop: ['MetaLeft', 'KeyD'], 'alt-tab': ['AltLeft', 'Tab'],
   'alt-f4': ['AltLeft', 'F4'], win: ['MetaLeft'], explorer: ['MetaLeft', 'KeyE'], run: ['MetaLeft', 'KeyR'],
@@ -40,9 +43,12 @@ export class InputController {
   localPriority = true;
   onLocalActive: (on: boolean) => void = () => {};
   onCursor: (c: { display: string; x: number; y: number }) => void = () => {};
+  onCad: () => void = () => {};
   onBlocked: (b: 'elevated' | 'secure-desktop' | null) => void = () => {};
 
-  constructor(os: Injector) { this.#os = os; }
+  /** Where each display is, in the coordinates the injector uses. */
+  #rects: () => Placed[];
+  constructor(os: Injector, rects: () => Placed[] = placedDisplays) { this.#os = os; this.#rects = rects; }
   get elevated(): boolean { return this.#os.elevated(); }
 
   /** Only polls while somebody is connected. */
@@ -74,10 +80,9 @@ export class InputController {
     const c = this.#os.cursor();
     if (c && (!this.#seen || c.x !== this.#seen.x || c.y !== this.#seen.y)) {
       this.#seen = c;
-      if (active) for (const d of screen.getAllDisplays()) {
-        const r = displayRect(d);
+      if (active) for (const r of this.#rects()) {
         if (c.x >= r.x && c.y >= r.y && c.x < r.x + r.width && c.y < r.y + r.height) {
-          this.onCursor({ display: String(d.id), x: (c.x - r.x) / r.width, y: (c.y - r.y) / r.height });
+          this.onCursor({ display: r.id, x: (c.x - r.x) / r.width, y: (c.y - r.y) / r.height });
           break;
         }
       }
@@ -89,9 +94,8 @@ export class InputController {
   }
 
   #point(display: string, x: number, y: number): { x: number; y: number } | null {
-    const d = screen.getAllDisplays().find((v) => String(v.id) === display);
-    if (!d) return null;
-    const r = displayRect(d);
+    const r = this.#rects().find((v) => v.id === display);
+    if (!r) return null;
     return { x: r.x + Math.min(r.width - 1, Math.floor(x * r.width)), y: r.y + Math.min(r.height - 1, Math.floor(y * r.height)) };
   }
   #goto(display: string, x: number, y: number): void {
@@ -138,6 +142,7 @@ export class InputController {
   }
 
   shortcut(k: Shortcut): void {
+    if (k === 'cad') { this.onCad(); return; }
     if (k === 'lock') { this.#os.lock ? this.#os.lock() : this.#chord(process.platform === 'darwin' ? ['ControlLeft', 'MetaLeft', 'KeyQ'] : ['MetaLeft', 'KeyL']); return; }
     const c = CHORDS[k];
     if (c) this.#chord(c);

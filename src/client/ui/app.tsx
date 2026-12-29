@@ -110,6 +110,7 @@ function Security({ s }: { s: AppState }) {
           {err && <p class="error">{err}</p>}
           <div class="actions">{s.hasPermanent && <button type="button" onClick={() => { void a.setPermanent(null); toast('永久密码已删除'); }}>删除</button>}<button class="primary" disabled={!pw}>{s.hasPermanent ? '更换' : '设置'}</button></div>
         </form>
+        {s.platform === 'win32' && <Unattended s={s} />}
         <section class="card"><h2>信任的设备</h2>
           {s.trusted.length ? <ul class="list">{s.trusted.map((t) => <li key={t.pub} class="recent"><span class="item"><Icon n="shield" /><span class="grow">{t.name}<small>{t.os} · {when(t.added)} 添加</small></span></span><button onClick={() => a.untrust(t.pub)}>取消信任</button></li>)}</ul> : <p class="empty">没有设备可以免密连接</p>}
         </section>
@@ -133,6 +134,24 @@ function Security({ s }: { s: AppState }) {
   );
 }
 
+function Unattended({ s }: { s: AppState }) {
+  const a = desk!.app!, [ask, setAsk] = useState(false), [pw, setPw] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  return (
+    <section class="card"><h2>登录前也能连接</h2>
+      <Toggle label="没人登录 Windows 时保持可连接" hint={s.service ? '重启、注销或退出随控后，仍可用永久密码连接' : '需要安装版随控'} on={s.unattended} disabled={!s.service} set={(v) => { if (v) { setErr(''); setPw(''); setAsk(true); } else void a.setUnattended(null); }} />
+      {ask && <Modal title="登录前也能连接" close={() => { if (!busy) setAsk(false); }}>
+        <form class="stack" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(''); const r = await a.setUnattended(pw); setBusy(false); if (r) setErr(r); else { setAsk(false); toast('已开启'); } }}>
+          <p>请设一个永久密码，之后 Windows 会请你确认一次管理员权限。</p>
+          {s.ownKey && <p class="hint">首次开启会更换本机的设备码，信任的设备需要重新添加。</p>}
+          <label>永久密码<input class="field" type="password" autocomplete="new-password" placeholder="至少 8 位" value={pw} onInput={(e) => setPw(e.currentTarget.value)} /></label>
+          {err && <p class="error" role="alert">{err}</p>}
+          <div class="actions"><button type="button" disabled={busy} onClick={() => setAsk(false)}>取消</button><button class="primary" disabled={busy || !pw}>{busy ? '正在开启…' : '开启'}</button></div>
+        </form>
+      </Modal>}
+    </section>
+  );
+}
+
 function General({ s, acc }: { s: AppState; acc: Account }) {
   const a = desk!.app!, [name, setName] = useState(s.settings.deviceName);
   return (
@@ -144,7 +163,7 @@ function General({ s, acc }: { s: AppState; acc: Account }) {
           <Toggle label="开机自动启动" on={s.settings.autoStart} set={(v) => a.update({ autoStart: v })} />
           <Toggle label="始终通过服务器中转" hint="不向对方暴露本机 IP，延迟会增加" on={s.settings.forceRelay} set={(v) => a.update({ forceRelay: v })} />
           <Toggle label="自动开放路由器端口" hint="连接期间让路由器临时放行一个端口，更容易直连，断开后收回" on={s.settings.upnp && !s.settings.forceRelay} disabled={s.settings.forceRelay} set={(v) => a.update({ upnp: v })} />
-          {s.platform === 'win32' && <div class="row"><span class="grow"><span>管理员权限</span><small>{s.elevated ? '已启用，可操作管理员窗口' : '未启用，无法操作任务管理器等管理员窗口'}</small></span>{!s.elevated && <button onClick={() => a.relaunchElevated()}>以管理员身份重启</button>}</div>}
+          {s.platform === 'win32' && <div class="row"><span class="grow"><span>管理员窗口和锁屏</span><small>{s.service ? '可以操作' : s.elevated ? '可操作管理员窗口，锁屏需要安装版' : '未启用，无法操作任务管理器等管理员窗口'}</small></span>{!s.elevated && <button onClick={() => a.relaunchElevated()}>以管理员身份重启</button>}</div>}
         </section>
         <p class="hint center">{APP_NAME} {s.version}</p>
       </div>

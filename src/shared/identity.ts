@@ -10,6 +10,19 @@ export async function createKeyPair(): Promise<CryptoKeyPair> {
   return crypto.subtle.generateKey(ALG, false, ['sign', 'verify']) as Promise<CryptoKeyPair>;
 }
 
+/** For a computer that is also reachable before anyone signs in: two processes have to be the same device. */
+export async function createSharedKey(): Promise<JsonWebKey> {
+  const p = await crypto.subtle.generateKey(ALG, true, ['sign', 'verify']) as CryptoKeyPair;
+  return crypto.subtle.exportKey('jwk', p.privateKey);
+}
+export async function importKey(k: JsonWebKey): Promise<CryptoKeyPair> {
+  const { kty, crv, x, y, d } = k;
+  return {
+    privateKey: await crypto.subtle.importKey('jwk', { kty, crv, x, y, d }, ALG, false, ['sign']),
+    publicKey: await crypto.subtle.importKey('jwk', { kty, crv, x, y }, ALG, true, ['verify']),
+  };
+}
+
 export async function identityFrom(pair: CryptoKeyPair): Promise<Identity> {
   const pub = b64(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
   return { pub, sign: async (d) => b64(new Uint8Array(await crypto.subtle.sign(SIG, pair.privateKey, d))) };

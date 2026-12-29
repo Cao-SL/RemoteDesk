@@ -6,7 +6,8 @@ const MOVE = 0x1, ABSOLUTE = 0x8000, VIRTUALDESK = 0x4000, WHEEL = 0x800, HWHEEL
 const BTN: readonly [number, number, number][] = [[0x2, 0x4, 0], [0x20, 0x40, 0], [0x8, 0x10, 0], [0x80, 0x100, 1], [0x80, 0x100, 2]];
 const KEYUP = 0x2, UNICODE = 0x4, SCANCODE = 0x8, EXTENDED = 0x1;
 
-export function createWindowsInjector(): Injector {
+/** `via`: the helper of the Windows service, which also reaches administrator windows and the protected desktop. False when it is not there. */
+export function createWindowsInjector(via: (events: number[][]) => boolean = () => false): Injector {
   const user32 = koffi.load('user32.dll'), kernel32 = koffi.load('kernel32.dll'), shell32 = koffi.load('shell32.dll'), advapi32 = koffi.load('advapi32.dll');
   const MOUSEINPUT = koffi.struct('MOUSEINPUT', { dx: 'int32', dy: 'int32', mouseData: 'int32', dwFlags: 'uint32', time: 'uint32', dwExtraInfo: 'uintptr_t' });
   const KEYBDINPUT = koffi.struct('KEYBDINPUT', { wVk: 'uint16', wScan: 'uint16', dwFlags: 'uint32', time: 'uint32', dwExtraInfo: 'uintptr_t' });
@@ -32,20 +33,25 @@ export function createWindowsInjector(): Injector {
   const SIZE = koffi.sizeof(INPUT);
   let lastInjected = 0;
 
-  const send = (list: object[]) => { SendInput(list.length, list, SIZE); lastInjected = GetTickCount(); };
-  const mouse = (dx: number, dy: number, data: number, flags: number) =>
-    ({ type: 0, u: { mi: { dx, dy, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: 0 } } });
-  const kbd = (scan: number, flags: number) => ({ type: 1, u: { ki: { wVk: 0, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } });
+  const send = (list: number[][]) => {
+    if (!via(list)) {
+      const real = list.map(([k, a, b, c, f]) => (k === 2 ? { type: 1, u: { ki: { wVk: 0, wScan: a, dwFlags: b, time: 0, dwExtraInfo: 0 } } } : { type: 0, u: { mi: { ...(k === 0 ? absolute(a, b) : { dx: a, dy: b }), mouseData: c, dwFlags: f, time: 0, dwExtraInfo: 0 } } }));
+      SendInput(real.length, real, SIZE);
+    }
+    lastInjected = GetTickCount();
+  };
+  const absolute = (x: number, y: number) => {
+    const vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+    // Aim at the pixel centre: the OS truncates when mapping 0..65535 back to pixels.
+    return { dx: Math.floor(((x - vx + 0.5) * 65536) / vw), dy: Math.floor(((y - vy + 0.5) * 65536) / vh) };
+  };
+  const mouse = (dx: number, dy: number, data: number, flags: number) => [1, dx, dy, data, flags];
+  const kbd = (scan: number, flags: number) => [2, scan, flags, 0, 0];
   // Trackpads send many tiny deltas; carry the remainder so slow scrolling is not rounded away.
   let restX = 0, restY = 0;
 
   return {
-    moveTo(x, y) {
-      const vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
-      // Aim at the pixel centre: the OS truncates when mapping 0..65535 back to pixels.
-      const ax = Math.floor(((x - vx + 0.5) * 65536) / vw), ay = Math.floor(((y - vy + 0.5) * 65536) / vh);
-      send([mouse(ax, ay, 0, MOVE | ABSOLUTE | VIRTUALDESK)]);
-    },
+    moveTo(x, y) { send([[0, x, y, 0, MOVE | ABSOLUTE | VIRTUALDESK]]); },
     moveBy(dx, dy) { send([mouse(Math.round(dx), Math.round(dy), 0, MOVE)]); },
     button(b, down) { const [d, u, data] = BTN[b]; send([mouse(0, 0, data, down ? d : u)]); },
     wheel(dx, dy) {
@@ -63,7 +69,7 @@ export function createWindowsInjector(): Injector {
       send([kbd(sc & 0xff, SCANCODE | (sc > 0xff ? EXTENDED : 0) | (down ? 0 : KEYUP))]);
     },
     text(s) {
-      const out: object[] = [];
+      const out: number[][] = [];
       for (let i = 0; i < s.length; i++) {
         const c = s.charCodeAt(i);
         if (c === 10 || c === 13) { if (c === 13 && s.charCodeAt(i + 1) === 10) continue; out.push(kbd(0x1c, SCANCODE), kbd(0x1c, SCANCODE | KEYUP)); }
@@ -80,6 +86,7 @@ export function createWindowsInjector(): Injector {
     },
     elevated: () => isAdmin,
     blocked() {
+      if (via([])) return null;
       const desk = OpenInputDesktop(0, false, 0x1);
       if (!desk) return 'secure-desktop';
       CloseDesktop(desk);

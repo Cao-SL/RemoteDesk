@@ -7,6 +7,7 @@ import type { DeskHost, HostConfig, HostSessionInfo } from '../../shared/desk.ts
 import type { Identity } from '../../shared/identity.ts';
 import { parseInput, parseToHost, safeLabel } from '../../shared/protocol.ts';
 import type { DisplayInfo, Permissions, Quality, Signal, ToViewer } from '../../shared/protocol.ts';
+import { Feed } from './feed.ts';
 import { serveFiles } from './files.ts';
 import { boostStartBitrate, mappedCandidates, openChannels, planEncoding, preferredCodecs, sendJson } from './rtc.ts';
 import type { Channels } from './rtc.ts';
@@ -14,14 +15,16 @@ import { Signaling } from './signaling.ts';
 import type { Pipe } from './signaling.ts';
 
 const RESUME_MS = 3 * 60_000;
+/** Stands for whatever the Windows service shows, in place of a display. */
+const FEED = '@feed';
 
 /** One capture per display, shared by all viewers and stopped as soon as nobody watches. */
 class Capture {
-  #desk: DeskHost;
+  #desk: DeskHost; #feed: Feed;
   #live = new Map<string, { stream: Promise<MediaStream>; users: number }>();
   #lock: Promise<unknown> = Promise.resolve();
   onEnded: (display: string) => void = () => {};
-  constructor(desk: DeskHost) { this.#desk = desk; }
+  constructor(desk: DeskHost) { this.#desk = desk; this.#feed = new Feed(desk); }
 
   acquire(display: string): Promise<MediaStream> {
     let e = this.#live.get(display);
@@ -48,6 +51,7 @@ class Capture {
     e.stream.then((s) => s.getTracks().forEach((t) => t.stop()), () => {});
   }
   #open(display: string): Promise<MediaStream> {
+    if (display === FEED) return Promise.resolve(this.#feed.open(20));
     // The main process picks the source for the *next* request, so requests must not overlap.
     const run = async () => {
       await this.#desk.selectDisplay(display);
@@ -92,9 +96,10 @@ export class HostEngine {
       // Only a new permanent password clears the lockout. The temporary one is rotated *because of* failed guesses;
       // resetting on that would hand an attacker unlimited tries at the permanent password.
       if (c.secrets.perm !== this.cfg.secrets.perm) this.#lock.reset();
+      const feed = c.feed !== this.cfg.feed;
       const renamed = c.settings.deviceName !== this.cfg.settings.deviceName;
       this.cfg = c;
-      for (const s of this.#sessions.values()) { if (s.pub && lostTrust.includes(s.pub)) s.end('已取消信任'); else s.syncPerms(); }
+      for (const s of this.#sessions.values()) { if (s.pub && lostTrust.includes(s.pub)) s.end('已取消信任'); else s.syncPerms(); if (feed) s.feedChanged(); }
       this.#sync();
       if (renamed && this.#sig?.ready) this.#sig.call('rename', { name: c.settings.deviceName }).catch(() => {});
     });
@@ -145,7 +150,7 @@ export class HostEngine {
     const secret = (s: string | null) => (s ? unb64(s, 32) : null);
     return {
       deviceId: this.id, identity: this.#identity,
-      secrets: () => ({ temp: this.cfg.settings.tempPassword ? secret(this.cfg.secrets.temp) : null, perm: secret(this.cfg.secrets.perm) }),
+      secrets: () => ({ temp: this.cfg.settings.tempPassword && !this.cfg.machine ? secret(this.cfg.secrets.temp) : null, perm: secret(this.cfg.secrets.perm) }),
       resumeSecret: (rid) => { const r = this.resumes.get(rid); return r && r.until > Date.now() ? r.secret : null; },
       isTrusted: (pub) => this.cfg.trusted.includes(pub),
       lockedFor: () => this.#lock.remaining(),
@@ -189,6 +194,8 @@ export class HostEngine {
     try { await s.run(); } catch (e) { console.error(e); s.end('连接失败'); }
   }
 
+  /** While nobody is signed in there is no one whose files or clipboard could be shared. */
+  perms(): Permissions { const p = this.cfg.settings.perms; return this.cfg.machine ? { control: p.control, clipboard: false, files: false, audio: false } : { ...p }; }
   hostPub(): Promise<string> { return Promise.resolve(this.#identity.pub); }
   publish(): void { this.desk.sessions([...this.#sessions.values()].map((s) => s.summary)); }
 
@@ -223,7 +230,7 @@ class HostSession {
   constructor(e: HostEngine, p: Pipe, auth: HostAuth, kind: AuthKind) {
     this.#e = e; this.#p = p; this.#ch = auth.channel;
     this.sid = p.sid; this.kind = kind; this.pub = auth.peer.pub; this.device = p.device;
-    this.perms = { ...e.cfg.settings.perms };
+    this.perms = e.perms();
     this.display = (e.displays.find((d) => d.primary) ?? e.displays[0])?.id ?? '';
     this.summary = { sid: p.sid, name: auth.peer.name, os: auth.peer.os, ip: p.ip, since: Date.now(), kind };
   }
@@ -300,14 +307,14 @@ class HostSession {
   // ---------- media ----------
 
   async #source(): Promise<void> {
-    const want = this.display, prev = this.#held;
+    const want = this.#e.cfg.feed ? FEED : this.display, prev = this.#held;
     let stream: MediaStream;
     try { stream = await this.#e.capture.acquire(want); }
     catch (e) { // a failed capture removes its own entry, so there is nothing to release
       this.send({ t: 'capture-error', message: `无法采集屏幕: ${(e as Error).message}` });
       return;
     }
-    if (this.#done || this.display !== want) { this.#e.capture.release(want); return; }
+    if (this.#done || (this.#e.cfg.feed ? FEED : this.display) !== want) { this.#e.capture.release(want); return; }
     if (prev) this.#e.capture.release(prev);
     this.#held = want;
     const old = [this.#track, this.#sound];
@@ -325,7 +332,8 @@ class HostSession {
   async #tune(): Promise<void> {
     if (!this.#track || this.#done) return;
     const st = this.#track.getSettings(), v = this.#view;
-    const plan = planEncoding(v.quality, { w: st.width ?? 1920, h: st.height ?? 1080 }, v, v.fps);
+    const d = this.#e.displays.find((x) => x.id === this.display); // generated tracks do not know their size
+    const plan = planEncoding(v.quality, { w: st.width || d?.width || 1920, h: st.height || d?.height || 1080 }, v, v.fps);
     if (this.#track.contentHint !== plan.hint) this.#track.contentHint = plan.hint;
     const p = this.#video.getParameters();
     if (!p.encodings?.length) return; // not negotiated yet; called again after the answer
@@ -340,7 +348,7 @@ class HostSession {
   }
 
   captureLost(display: string): void {
-    if (this.#held !== display || this.#done) return;
+    if (this.#held !== display || this.#done || display === FEED) return;
     this.#held = null;
     // Happens on resolution changes, display sleep and the lock screen: keep trying until it is back.
     const retry = async (n: number): Promise<void> => {
@@ -350,6 +358,8 @@ class HostSession {
     };
     setTimeout(() => void retry(0), 500);
   }
+
+  feedChanged(): void { if (this.#video) void this.#source(); }
 
   displaysChanged(): void {
     if (!this.#e.displays.some((d) => d.id === this.display)) {
@@ -362,7 +372,7 @@ class HostSession {
   // ---------- control ----------
 
   syncPerms(): void {
-    const next = this.#e.cfg.settings.perms;
+    const next = this.#e.perms();
     if (JSON.stringify(next) === JSON.stringify(this.perms)) return;
     if (this.perms.control && !next.control) this.#e.desk.releaseInput(this.sid);
     this.perms = { ...next };
@@ -378,7 +388,7 @@ class HostSession {
       const s = this.#e.cfg.settings;
       this.send({
         t: 'info', resume: `${this.rid}.${b64(secret)}`, name: safeLabel(s.deviceName), platform: window.desk!.platform,
-        displays: this.#e.displays, display: this.display, perms: this.perms, elevated: desk.elevated,
+        displays: this.#e.displays, display: this.display, perms: this.perms, elevated: this.#e.cfg.elevated, cad: this.#e.cfg.cad,
       });
     };
     ctl.onmessage = (e) => this.#onCtl(e.data);
@@ -415,7 +425,7 @@ class HostSession {
   /** The permanent password already grants lasting access; a temporary one must not silently become permanent. */
   async #trust(pub: string): Promise<void> {
     if (this.#asking) return;
-    if (this.#p.guest) { this.send({ t: 'trust-denied' }); return; } // could not come back without a new code anyway
+    if (this.#p.guest || this.#e.cfg.machine) { this.send({ t: 'trust-denied' }); return; } // could not come back without a new code anyway
     try { unb64(pub, 65); } catch { return; }
     this.#asking = true;
     const { name, os } = this.summary;

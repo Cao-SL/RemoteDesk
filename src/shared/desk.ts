@@ -35,6 +35,8 @@ export interface AppState {
   link: HostLink; id: string; tempPassword: string;
   hasPermanent: boolean; permanentStale: boolean;
   sessions: HostSessionInfo[]; trusted: TrustedDevice[];
+  /** The Windows service is there; `unattended`: also reachable while nobody is signed in. */
+  service: boolean; unattended: boolean; ownKey: boolean;
 }
 
 export interface HostSecrets { temp: string | null; perm: string | null }
@@ -53,12 +55,27 @@ export interface HostEvents {
   displays: DisplayInfo[];
   blocked: 'elevated' | 'secure-desktop' | null;
   untrusted: string;
+  feed: FeedFrame;
 }
-export interface HostConfig { settings: Settings; secrets: HostSecrets; trusted: string[] }
+export interface HostConfig {
+  settings: Settings; secrets: HostSecrets; trusted: string[];
+  /** The picture comes from the Windows service instead of the browser engine: lock screen, administrator prompt, nobody signed in. */
+  feed: boolean;
+  /** Nobody is signed in to Windows: no clipboard, files or sound, and nobody to ask. */
+  machine: boolean;
+  /** Ctrl+Alt+Del can be sent. */
+  cad: boolean; elevated: boolean;
+}
+/** Part of the screen that changed, as RGBA. */
+export interface FeedFrame { w: number; h: number; x: number; y: number; rw: number; rh: number; data: Uint8Array<ArrayBuffer> }
 
 export interface DeskPorts { map(ip: string, port: number): Promise<{ ip: string; port: number } | null>; unmap(ip: string, port: number): void }
 
 export interface DeskHost {
+  /** Private key shared with the part that runs while nobody is signed in; null: this window keeps its own. */
+  key(): Promise<JsonWebKey | null>;
+  capture(on: boolean, fps: number): void;
+  drawn(): void;
   ports: DeskPorts;
   ready(): Promise<HostConfig>;
   on<K extends keyof HostEvents>(k: K, fn: (v: HostEvents[K]) => void): void;
@@ -76,7 +93,6 @@ export interface DeskHost {
   shortcut(k: Shortcut): void;
   releaseInput(sid: string): void;
   setClipboard(text: string): void;
-  elevated: boolean;
   fs: {
     list(path: string): Promise<FsListing>;
     openRead(path: string): Promise<{ h: number; name: string; size: number }>;
@@ -96,6 +112,8 @@ export interface DeskApp {
   /** Empty strings sign out. */
   setLogin(token: string, user: string): Promise<void>;
   setPermanent(password: string | null): Promise<string | null>;
+  /** Turns reachability before sign-in on (with a new permanent password) or off. Resolves to an error text or null. */
+  setUnattended(password: string | null): Promise<string | null>;
   rotate(): void;
   kick(sid: string): void;
   untrust(pub: string): void;

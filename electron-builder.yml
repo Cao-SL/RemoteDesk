@@ -12,8 +12,10 @@ electronFuses:
   enableNodeCliInspectArguments: false
   onlyLoadAppFromAsar: true
 win:
+  extraResources: [{ from: dist/service, to: service }]
   target: [{ target: nsis, arch: [x64] }, { target: portable, arch: [x64] }]
-nsis: { oneClick: false, allowToChangeInstallationDirectory: true, perMachine: false, shortcutName: 随控, artifactName: "SuiDesk-Setup-${version}.${ext}" }
+# Program Files for everyone: the service runs with system rights, so its folder must not be writable by ordinary users.
+nsis: { oneClick: false, allowToChangeInstallationDirectory: false, perMachine: true, include: native/installer.nsh, shortcutName: 随控, artifactName: "SuiDesk-Setup-${version}.${ext}" }
 portable: { artifactName: "SuiDesk-Portable-${version}.${ext}" }
 mac:
   target: [dmg]
