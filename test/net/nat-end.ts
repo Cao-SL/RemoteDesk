@@ -89,7 +89,7 @@ async function viewer(): Promise<void> {
     await pointer(0.25, 0.75); await pointer(0.75, 0.4);
     pass('remote pointer follows');
 
-    if (own) { await page.getByLabel('断开连接').click(); await until('session gone on the host', () => status().sessions === 0); pass('disconnect'); return; }
+    if (own) { await page.getByLabel('断开连接').click().catch((e) => { if (!/closed/.test(String(e))) throw e; }); await until('session gone on the host', () => status().sessions === 0); pass('disconnect'); return; }
 
     // There and back again, compared byte for byte.
     const name = `suidesk-${mode}.bin`, body = randomBytes(20_000_000), sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
