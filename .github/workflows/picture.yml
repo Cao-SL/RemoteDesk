@@ -26,9 +26,8 @@ jobs:
       - shell: bash
         run: |
           run() { n=$1; shift; node_modules/electron/dist/electron.exe test/local/capture.cjs --name=$n "$@" 2>&1 | grep -E "^$n|Error" | sed 's/^/::notice::CAPTURE /'; }
-          npx esbuild src/desktop/timer.ts --bundle --platform=node --format=cjs --external:koffi --outfile=dist/test/timer.cjs
           for i in 1 2; do
-            run default; run timer --timer; run ask120 --ask=120; run both --timer --ask=120; run both144 --timer --ask=144
+            run default; run ask120 --ask=120; run cpu100 --webrtc-max-cpu-consumption-percentage=100
           done
   far:
     strategy:

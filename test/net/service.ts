@@ -45,6 +45,9 @@ const state = () => app.home.evaluate(() => window.desk!.app!.state());
 const shot = (n: string) => user.screenshot({ path: join(shots, `${n}.png`) });
 /** Coarse look at the remote picture, to tell whether it changed. */
 const look = () => user.evaluate(() => { const v = document.querySelector('video')!, c = document.createElement('canvas'); c.width = 64; c.height = 36; const x = c.getContext('2d')!; x.drawImage(v, 0, 0, 64, 36); return [...x.getImageData(0, 0, 64, 36).data].filter((_, i) => i % 4 !== 3); });
+/** The remote picture in letters: the only way to see it from outside when a test fails in the cloud. */
+const seen: string[] = [];
+const sketch = () => user.evaluate(() => { const v = document.querySelector('video')!, W = 100, H = 28, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d')!; x.drawImage(v, 0, 0, W, H); const d = x.getImageData(0, 0, W, H).data, g = Array.from({ length: W * H }, (_, i) => (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3), lo = Math.min(...g), hi = Math.max(...g) - lo || 1; return Array.from({ length: H }, (_, y) => g.slice(y * W, y * W + W).map((b) => '_.:-=+*#%@'[Math.floor((b - lo) / hi * 9.99)]).join('')).join('\n'); });
 const differs = (a: number[], b: number[]) => a.reduce((n, v, i) => n + (Math.abs(v - b[i]) > 24 ? 1 : 0), 0) / a.length;
 const open = async () => {
   await user.reload();
@@ -114,9 +117,12 @@ try {
     await until('lock screen in the picture', async () => differs(before, await look()) > 0.2);
     await user.waitForTimeout(1500); await shot('2-locked');
     pass('lock screen is visible');
-    const v = (await user.locator('video').boundingBox())!; await user.mouse.click(v.x + v.width / 2, v.y + v.height / 2); await user.keyboard.press('Space'); await user.waitForTimeout(2500); await shot('3-prompt');
+    const v = (await user.locator('video').boundingBox())!; await user.mouse.click(v.x + v.width / 2, v.y + v.height / 2); 
+    // Windows Server wants Ctrl+Alt+Del before it asks for the password; elsewhere it does no harm.
+    await user.getByLabel('快捷操作').click(); await user.getByRole('button', { name: 'Ctrl+Alt+Del' }).click();
+    await user.waitForTimeout(3500); await shot('3-prompt'); seen.push(await sketch());
     if (process.env.WIN_PASSWORD) {
-      await user.keyboard.type(process.env.WIN_PASSWORD, { delay: 40 }); await user.waitForTimeout(500); await shot('4-typed'); await user.keyboard.press('Enter');
+      await user.keyboard.type(process.env.WIN_PASSWORD, { delay: 40 }); await user.waitForTimeout(500); await shot('4-typed'); seen.push(await sketch()); await user.keyboard.press('Enter');
       await until('unlocked by typing the password remotely', async () => desktopNow() === 'Default');
       await user.waitForTimeout(2500); await shot('5-unlocked'); await pointer(0.4, 0.4);
       pass('unlocked from the other side; normal picture is back');
@@ -148,6 +154,8 @@ try {
   console.log('::error::FAIL ' + String((e as Error).stack).replace(/%/g, '%25').replace(/\n/g, '%0A').slice(0, 1500));
   const log = (() => { try { return ps(`Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='SuiDesk'} -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Message.Substring(0,[Math]::Min(300,$_.Message.Length)) }`); } catch (x) { return String(x); } })();
   console.log('::error::service log ' + log.replace(/%/g, '%25').replace(/\r?\n/g, '%0A').slice(0, 3000));
+  if (user) seen.push(await sketch().catch(() => ''));
+  for (const s of seen) console.log('::error::page picture%0A' + s.replace(/%/g, '%25').replace(/\n/g, '%0A'));
   if (user) { await shot('fail').catch(() => {}); console.log('::error::page ' + (await user.innerText('body').catch(() => '')).replace(/\n/g, ' ').slice(0, 400)); }
 }
 await Promise.race([Promise.all([browser.close(), app.a.close().catch(() => {})]), new Promise((r) => setTimeout(r, 15_000))]); server.kill();

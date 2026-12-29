@@ -5,7 +5,6 @@ const name = process.argv.find((a) => a.startsWith('--name='))?.slice(7) ?? 'def
 app.setPath('userData', require('node:path').join(require('node:os').tmpdir(), 'suidesk-capture'));
 setTimeout(() => { console.log(name, 'TIMEOUT'); app.exit(1); }, 25000);
 const ask = Number(process.argv.find((a) => a.startsWith('--ask='))?.slice(6) ?? 60);
-if (process.argv.includes('--timer')) require('../../dist/test/timer.cjs').fineTimers();
 app.whenReady().then(async () => {
   const d = screen.getPrimaryDisplay();
   session.defaultSession.setDisplayMediaRequestHandler(async (_r, cb) => { const s = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }); cb({ video: s.find((v) => v.display_id === String(d.id)) ?? s[0] }); });
