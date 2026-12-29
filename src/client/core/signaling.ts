@@ -3,6 +3,7 @@ import type { ClientMsg, IceServer, ServerError, ServerMsg } from '../../shared/
 import type { Auth, DeviceInfo, Me, Op, Ops } from '../../shared/account.ts';
 import { lv } from '../../shared/bytes.ts';
 import type { Identity } from '../../shared/identity.ts';
+import { note } from './notes.ts';
 
 export function wsUrl(server: string): string {
   const u = new URL(server);
@@ -111,10 +112,12 @@ export class Signaling {
     try { ws = new WebSocket(wsUrl(this.#o.server)); } catch { this.#lost(); return; }
     this.#ws = ws;
     this.#lastSeen = Date.now();
+    const began = Date.now(), took = () => `${((Date.now() - began) / 1000).toFixed(1)} 秒`;
+    ws.onopen = () => note(`服务器 已接通（${took()}）`);
     ws.onmessage = (e) => { if (ws === this.#ws && typeof e.data === 'string') { this.#lastSeen = Date.now(); void this.#on(e.data); } };
-    ws.onclose = () => { if (ws === this.#ws) this.#lost(); };
+    ws.onclose = (e) => { if (ws !== this.#ws) return; note(`服务器 断开，代码 ${e?.code}（${took()}），第 ${this.#tries + 1} 次重试`); this.#lost(); };
     this.#beat = setInterval(() => {
-      if (Date.now() - this.#lastSeen > 45_000) { this.#drop(); return; }
+      if (Date.now() - this.#lastSeen > 45_000) { note('服务器 45 秒没有回应'); this.#drop(); return; }
       if (this.#ready) this.send({ t: 'ping' });
     }, 15_000);
   }
@@ -149,7 +152,7 @@ export class Signaling {
     if (!this.#ready) return Promise.reject(new SignalError('offline'));
     return new Promise((res, rej) => {
       const n = ++this.#callN, t = setTimeout(() => { this.#calls.delete(n); rej(new SignalError('offline')); }, 20_000);
-      this.#calls.set(n, { res: (d) => { clearTimeout(t); res(d); }, rej: (e) => { clearTimeout(t); rej(e); } });
+      this.#calls.set(n, { res: (d) => { clearTimeout(t); res(d); }, rej: (e) => { clearTimeout(t); note(`服务器 ${op} 没有完成：${e.code}`); rej(e); } });
       this.send({ t: 'call', n, op, a });
     });
   }
@@ -218,6 +221,7 @@ export class Signaling {
       case 'closed': this.#pipes.get(m.sid)?._closed(); return;
       case 'error': {
         const e = new SignalError(m.code, m.retryAfter);
+        note(`服务器 拒绝：${m.code}`);
         if (m.code === 'login') return this.#fatal('need-login', e);
         if (m.code === 'disabled') {
           // May be switched on again, and an unattended computer should then come back by itself.

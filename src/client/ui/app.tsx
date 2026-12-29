@@ -8,7 +8,7 @@ import { APP_NAME, formatId, ID_RE, normalizeId } from '../../shared/protocol.ts
 import { AccountCard, errText, Join, Login, MyComputers, thisDevice, useAccount } from './account.tsx';
 import type { Account } from './account.tsx';
 import { Admin } from './admin.tsx';
-import { copy, Modal, Qr, toast, Toasts, Toggle, when } from './common.tsx';
+import { copy, DiagRow, Modal, Qr, toast, Toasts, Toggle, when } from './common.tsx';
 import { Icon } from './icons.tsx';
 import { platformName } from './platform.ts';
 import { Viewer } from './viewer.tsx';
@@ -183,6 +183,7 @@ function General({ s, acc }: { s: AppState; acc: Account }) {
             {s.update.step === 'ready' ? <button class="primary" onClick={() => { if (!s.sessions.length || confirm('更新会断开正在进行的远程连接，继续？')) a.installUpdate(); }}>立即更新</button>
               : <button disabled={['downloading', 'installing'].includes(s.update.step)} onClick={() => void a.checkUpdate()}>检查更新</button>}</div>
           {s.platform === 'win32' && <Toggle label="自动更新" hint="电脑空闲且没有远程连接时安装" on={s.settings.autoUpdate} disabled={!s.service} set={(v) => a.update({ autoUpdate: v })} />}
+          <DiagRow where="" />
         </section>
       </div>
     </div>
@@ -256,6 +257,7 @@ function Web() {
         <section class="card"><h2>本设备</h2>
           <label>名称<input class="field" value={name} maxLength={40} placeholder={platformName()} onInput={(e) => { setName(e.currentTarget.value); pref.set('name', e.currentTarget.value); }} onBlur={() => acc.call('rename', { name: name || platformName() }).catch(() => {})} /></label>
           <Toggle label="始终通过服务器中转" on={relay} set={(v) => { setRelay(v); pref.set('relay', v); }} />
+          <DiagRow where="只含打开本页面以来的记录，" />
         </section>
         <button class="primary wide" onClick={() => setSet(false)}>完成</button>
       </> : <>

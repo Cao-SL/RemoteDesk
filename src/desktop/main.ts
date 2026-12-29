@@ -16,6 +16,7 @@ import type { AppState, Desk, HostConfig, HostLink, HostSessionInfo, Settings, V
 import { APP_NAME, formatId, ID_RE, MAX_CLIP, normalizeId, safeLabel } from '../shared/protocol.ts';
 import type { DisplayInfo, InputMsg, Shortcut } from '../shared/protocol.ts';
 import { Clip } from './clip.ts';
+import { Diag } from './diag.ts';
 import * as files from './files.ts';
 import { InputController, listDisplays as ownDisplays, placedDisplays } from './input/controller.ts';
 import type { Placed } from './input/controller.ts';
@@ -23,7 +24,7 @@ import type { Injector } from './input/types.ts';
 import { mapPort, unmapAll, unmapPort } from './portmap.ts';
 import { SystemService } from './service.ts';
 import { Updater } from './updater.ts';
-import { Store } from './store.ts';
+import { builtIn, Store } from './store.ts';
 import { ownMacs, wake } from './wake.ts';
 
 if (process.env.SUIDESK_PROFILE) app.setPath('userData', process.env.SUIDESK_PROFILE);
@@ -37,6 +38,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: t
 const MACHINE = process.argv.includes('--machine-host');
 if (MACHINE) app.disableHardwareAcceleration();
 
+const diag = new Diag(!MACHINE);
 const ORIGIN = 'app://suidesk';
 const webRoot = join(__dirname, '../desk-web');
 type Role = Desk['role'] | 'curtain';
@@ -57,6 +59,7 @@ const rejectedCerts = new Map<string, string>();
 
 // ---------- windows ----------
 
+const WHO: Partial<Record<Role, string>> = { app: '主界面', host: '被控', viewer: '控制' };
 function createWindow(role: Role, page: string, o: Electron.BrowserWindowConstructorOptions): BrowserWindow {
   const w = new BrowserWindow({
     show: false, backgroundColor: '#0f1218', autoHideMenuBar: true, icon: join(__dirname, '../desk-web/icon-512.png'), ...o,
@@ -67,6 +70,7 @@ function createWindow(role: Role, page: string, o: Electron.BrowserWindowConstru
     },
   });
   const wcId = w.webContents.id;
+  w.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') diag.note(WHO[role] ?? role, e.message); });
   roles.set(wcId, role);
   w.on('closed', () => { roles.delete(wcId); launches.delete(wcId); });
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -98,6 +102,7 @@ function createHost(): void {
 
 function openViewer(id: string, password?: string, ticket?: string): void {
   const s = store.data.settings;
+  diag.hide(password); diag.hide(ticket);
   const { width, height } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
   const w = createWindow('viewer', 'index.html', { width: Math.min(1440, Math.round(width * 0.85)), height: Math.min(900, Math.round(height * 0.85)), minWidth: 480, minHeight: 320, title: `${formatId(id)} - ${APP_NAME}` });
   launches.set(w.webContents.id, { id, password, server: s.server, auth: ticket ? { ticket, guest: randomBytes(18).toString('base64url') } : { token: s.token }, name: s.deviceName, forceRelay: s.forceRelay, upnp: s.upnp });
@@ -153,6 +158,7 @@ function refreshTray(): void {
     { label: '允许远程访问', type: 'checkbox', checked: store.data.settings.allowRemote, click: (i) => update({ allowRemote: i.checked }) },
     ...(sessions.length ? [{ label: '断开所有连接', click: () => host?.webContents.send('host:kick', '*') }] : []),
     { type: 'separator' as const },
+    { label: '导出诊断信息', click: () => void exportDiag().then((f) => { if (!f) dialog.showErrorBox(APP_NAME, '诊断信息没有保存成功，请检查“下载”文件夹是否可写。'); }) },
     { label: '退出', click: () => { quitting = true; app.quit(); } },
   ]));
 }
@@ -220,6 +226,7 @@ async function startService(): Promise<void> {
 const online = async () => { for (let i = 0; i < 200; i++) { if (link === 'online' && store.data.id) return true; await new Promise((r) => setTimeout(r, 100)); } return false; };
 
 async function setUnattended(password: string | null): Promise<string | null> {
+  diag.hide(password);
   if (!service?.ready) return '需要安装版随控，便携版不支持';
   if (password === null) { await service.off(); push(); return null; }
   const bad = passwordProblem(password, '永久密码');
@@ -244,6 +251,16 @@ async function setUnattended(password: string | null): Promise<string | null> {
   return null;
 }
 
+const hideServer = (server: string) => { try { diag.hide(new URL(server).hostname, '[服务器]'); } catch {} };
+/** One click: the report lands in the downloads folder. */
+async function exportDiag(): Promise<string | null> {
+  const s = store.data.settings;
+  for (const v of [s.token, store.data.perm?.hash, tempPlain, tempHash, store.data.key?.d]) diag.hide(v);
+  hideServer(s.server);
+  try { return diag.save(await diag.text(appState(), store.logs(), { machineService: service?.version ?? '', secure: !!service?.secure, builtIn: s.server === builtIn() })); }
+  catch (e) { console.error('diagnostics', e); return null; }
+}
+
 // ---------- state ----------
 
 const permHash = () => (store.data.perm && store.data.perm.id === store.data.id ? store.data.perm.hash : null);
@@ -260,7 +277,7 @@ function pushHost(): void { host?.webContents.send('host:config', hostConfig());
 
 async function rotateTemp(): Promise<void> {
   const pw = generatePassword(), id = store.data.id;
-  tempPlain = pw; tempHash = null;
+  tempPlain = pw; tempHash = null; diag.hide(pw);
   if (id) { const h = b64(await stretchPassword(pw, id)); if (tempPlain === pw && store.data.id === id) tempHash = h; }
   pushHost(); push();
 }
@@ -307,11 +324,13 @@ function probeCert(u: URL): Promise<{ trusted: boolean; fp: string }> {
 /** A login is only valid on the server that issued it. */
 function useServer(server: string): void {
   const s = store.data.settings;
+  hideServer(server);
   if (server !== s.server) { store.data.id = ''; store.data.settings = { ...s, server, token: '', user: '' }; }
   store.save();
 }
 function setLogin(token: string, user: string): void {
   store.data.settings = { ...store.data.settings, token: String(token).slice(0, 200), user: safeLabel(user) };
+  diag.hide(token);
   if (!token) store.data.settings.user = '';
   store.save();
   pushHost(); push();
@@ -420,11 +439,15 @@ function wireIpc(): void {
     listen(r, `${r}:unmap-port`, (_e, ip: string, port: number) => void unmapPort(String(ip), port));
   }
 
+  for (const r of ['app', 'host', 'viewer'] as const) listen(r, `${r}:note`, (_e, t: string) => { if (typeof t === 'string') diag.note(WHO[r]!, t.slice(0, 2000)); });
+
   handle('app', 'app:state', () => appState());
+  handle('app', 'app:export-diag', () => exportDiag());
   handle('app', 'app:update', (_e, s: Partial<Settings>) => update(s));
   handle('app', 'app:set-server', (_e, u: string) => setServer(u));
   handle('app', 'app:set-login', (_e, t: string, u: string) => setLogin(t, u));
   handle('app', 'app:set-permanent', async (_e, p: string | null) => {
+    diag.hide(p);
     if (p === null) store.data.perm = null;
     else {
       const bad = passwordProblem(p, '永久密码');
@@ -544,6 +567,9 @@ else {
   void app.whenReady().then(async () => {
     await startService();
     store = new Store(MACHINE ? service!.config! : undefined);
+    diag.hide(store.data.settings.token); hideServer(store.data.settings.server);
+    diag.note('程序', `启动 ${app.getVersion()}${process.argv.includes('--hidden') ? '（后台）' : ''}`);
+    powerMonitor.on('suspend', () => diag.note('程序', '电脑睡眠')); powerMonitor.on('resume', () => diag.note('程序', '电脑唤醒'));
     if (store.fresh && process.platform === 'win32') { store.data.key = await createSharedKey(); store.save(); }
     store.onSave = handOver;
     input = new InputController(await createInjector(), placed);

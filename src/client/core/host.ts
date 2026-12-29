@@ -10,6 +10,7 @@ import type { DisplayInfo, Permissions, Quality, Signal, ToViewer } from '../../
 import { Feed } from './feed.ts';
 import { serveFiles } from './files.ts';
 import { ImageLink } from './images.ts';
+import { note, watchLink } from './notes.ts';
 import { boostStartBitrate, mappedCandidates, openChannels, planEncoding, preferredCodecs, sendJson } from './rtc.ts';
 import type { Channels } from './rtc.ts';
 import { Signaling } from './signaling.ts';
@@ -174,12 +175,14 @@ export class HostEngine {
     try { auth = await authenticateHost(p, p.sid, this.#policy()); }
     catch (e) {
       const code = e instanceof AuthError ? e.code : 'protocol';
+      note(`来访 验证没有通过：${code}`);
       if (code === 'bad-password' || code === 'locked') this.desk.log({ event: 'failed', ip: p.ip, detail: code === 'locked' ? '尝试过多，已临时锁定' : '密码错误' });
       setTimeout(() => p.close(), 500); // let the error message out first
       return;
     } finally { clearTimeout(timer); this.#handshakes--; }
 
     const { name, os } = auth.peer;
+    note(`来访 验证通过，方式 ${auth.kind}，对方系统 ${os}`);
     const fast = auth.kind === 'resume' ? this.resumes.get(auth.peer.rid!) : undefined;
     if (auth.kind === 'resume') this.resumes.delete(auth.peer.rid!);
     if (this.cfg.settings.confirm && auth.kind !== 'resume' && auth.kind !== 'trust') {
@@ -272,6 +275,7 @@ class HostSession {
     if (this.#done) return;
     const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', iceTransportPolicy: this.#e.cfg.settings.forceRelay ? 'relay' : 'all' });
     this.#pc = pc;
+    watchLink(pc, '来访');
     this.#dc = openChannels(pc);
     this.#wire();
     this.#ports = mappedCandidates(this.#e.cfg.settings.upnp ? this.#e.desk.ports : undefined, (c) => this.#signal({ t: 'cand', c }));
@@ -334,6 +338,7 @@ class HostSession {
     let stream: MediaStream;
     try { stream = await this.#e.capture.acquire(want); }
     catch (e) { // a failed capture removes its own entry, so there is nothing to release
+      note(`来访 无法采集屏幕：${(e as Error).name} ${(e as Error).message}`);
       this.send({ t: 'capture-error', message: `无法采集屏幕: ${(e as Error).message}` });
       return;
     }
@@ -372,6 +377,7 @@ class HostSession {
 
   captureLost(display: string): void {
     if (this.#held !== display || this.#done || display === FEED) return;
+    note('来访 屏幕采集中断，正在重试');
     this.#held = null;
     // Happens on resolution changes, display sleep and the lock screen: keep trying until it is back.
     const retry = async (n: number): Promise<void> => {
@@ -382,7 +388,7 @@ class HostSession {
     setTimeout(() => void retry(0), 500);
   }
 
-  feedChanged(): void { if (this.#video) void this.#source(); }
+  feedChanged(): void { note(`来访 画面改由${this.#e.cfg.feed ? '系统服务' : '普通方式'}采集`); if (this.#video) void this.#source(); }
 
   displaysChanged(): void {
     if (!this.#e.displays.some((d) => d.id === this.display)) {
@@ -467,6 +473,7 @@ class HostSession {
   end(reason: string, graceful = true): void {
     if (this.#done) return;
     this.#done = true; this.live = false;
+    note(`来访 结束：${reason}`);
     clearTimeout(this.#grace);
     this.#signal({ t: 'bye', reason });
     this.send({ t: 'bye', reason });

@@ -9,7 +9,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0; const net = [];
 const check = (name, ok, extra = '') => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${extra}`); };
 app.on('web-contents-created', (_e, wc) => wc.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') console.log('  [page]', e.message, e.sourceId?.split('/').pop(), e.lineNumber); }));
+const shown = []; require('electron').shell.showItemInFolder = (p) => shown.push(p);
 require(path.join(root, 'dist/desktop/main.cjs'));
+const downloads = fs.mkdtempSync(path.join(os.tmpdir(), 'suidesk-dl-')); app.setPath('downloads', downloads);
 
 app.whenReady().then(async () => {
   await sleep(200);
@@ -61,8 +63,13 @@ app.whenReady().then(async () => {
   check('weak passwords refused', !!(await J(home, 'desk.app.setPermanent("12345678")')) && !!(await J(home, 'desk.app.setPermanent("abc")')));
   check('plain http servers refused', /https/.test(await J(home, 'desk.app.setServer("http://remote.example.com")')));
 
+  // The report can be had before signing in too: that is when connecting to the server may be the problem.
+  const report = async (n) => { await J(home, "[...document.querySelectorAll('button')].find(b=>/^导出(诊断信息)?$/.test(b.textContent.trim())).click()"); for (let i = 0; i < 60 && shown.length < n; i++) await sleep(250); return shown[n - 1] ? fs.readFileSync(shown[n - 1], 'utf8') : ''; };
+  const r1 = await report(1);
+  check('diagnostics before signing in', r1.includes('服务器连接 need-login') && r1.includes('== 运行记录 ==') && path.dirname(shown[0]) === downloads);
+
   // signing in
-  await shot(home, 'login');
+  await sleep(300); await shot(home, 'login');
   await J(host, stub + ';0'); await J(home, stub + ';0');
   const fill = (w, v) => J(w, `(()=>{ for (const [n,x] of Object.entries(${JSON.stringify(v)})) { const i=document.querySelector('[name='+n+']'); i.value=x; i.dispatchEvent(new Event('input',{bubbles:true})); } })()`);
   const click = (w, t) => J(w, `[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(t)}).click()`);
@@ -82,7 +89,8 @@ app.whenReady().then(async () => {
   check('assistance link', copied === `https://stub.invalid/#a=123456789.${'T'.repeat(24)}.${pw}`); await click(home, '关闭');
 
   // the banner the person at the machine sees
-  await J(host, `desk.host.sessions([{sid:'x',name:'小林的 iPhone',os:'iPhone',ip:'203.0.113.9',since:Date.now(),kind:'temp'}])`); await sleep(1200);
+  await J(host, `desk.host.sessions([{sid:'x',name:'小林的 iPhone',os:'iPhone',ip:'203.0.113.9',since:Date.now(),kind:'temp'}])`);
+  for (let i = 0; i < 40 && !find('bar.html')?.isVisible(); i++) await sleep(250);
   const bar = find('bar.html');
   check('banner shows while controlled', !!bar && bar.isVisible() && !bar.isFocused(), JSON.stringify(bar?.getBounds()));
   if (bar) await shot(bar, 'bar');
@@ -98,6 +106,12 @@ app.whenReady().then(async () => {
   check('two-step setup shows a code to scan', await J(home, '!!document.querySelector("dialog svg.qr") && /JBSW Y3DP/.test(document.querySelector("dialog").innerText)')); await shot(home, 'two-step');
   await dlg('123456'); await sleep(100); await J(home, '[...document.querySelectorAll("dialog button")].find(b=>b.textContent==="开启").click()'); await sleep(400);
   check('two-step setup is confirmed with a code', await J(home, 'CALLS.some(c=>c[0]==="totpOn"&&c[1].code==="123456") && !document.querySelector("dialog")'));
+  await J(host, `desk.note('连接 测试 '+${JSON.stringify(pw)}+' token=abc123 203.0.113.9')`); await J(host, `desk.host.log({event:'connect',name:'小林',ip:'203.0.113.9',detail:'下载了 工资表.xlsx'})`); await sleep(200);
+  const r2 = await report(2), keep = JSON.parse(fs.readFileSync(path.join(profile, 'config.json'), 'utf8'));
+  for (const s of ['== 系统 ==', '== 设置 ==', '小林', '文件传输', '203.0.x.x', '已登录 是', '被控 连接 测试 [已去除] token=[已去除]']) check('diagnostics contain ' + s, r2.includes(s));
+  const priv = await J(host, 'desk.host.key()');
+  for (const [n, s] of Object.entries({ 'temporary password': pw, 'first temporary password': st.tempPassword, login: 'stub-token', 'encrypted login': keep.settings.token.slice(4, 40), key: priv?.d ?? 'no key', 'file name': '工资表', server: 'stub.invalid', address: '203.0.113', 'device code': '123456789', 'account password': 'goodpass12' })) check(`diagnostics do not contain the ${n}`, r2.length > 500 && !r2.includes(s) && !fs.readFileSync(path.join(profile, 'diagnostic.log'), 'utf8').includes(s));
+  fs.writeFileSync(path.join(shots, 'diagnostic.txt'), r2); await sleep(300); await shot(home, 'settings-diag');
   const over = await J(home, 'document.documentElement.scrollWidth > innerWidth'); check('no horizontal overflow', !over);
   check('no network requests', net.length === 0, net.join());
   const text = fs.readFileSync(path.join(profile, 'config.json'), 'utf8');

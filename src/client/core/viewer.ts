@@ -8,6 +8,7 @@ import type { HostInfo, InputMsg, Quality, ServerError, Shortcut, Signal, ToHost
 import { FileClient } from './files.ts';
 import { ImageLink } from './images.ts';
 import { canUseIdentity, loadIdentity } from './keystore.ts';
+import { note, watchLink } from './notes.ts';
 import { mappedCandidates, openChannels, sendJson } from './rtc.ts';
 import type { Channels, PortMapper } from './rtc.ts';
 import { SignalError, Signaling } from './signaling.ts';
@@ -71,10 +72,14 @@ export class ViewerSession {
     window.addEventListener('online', this.#online);
   }
 
-  #set(p: Phase, fail?: FailCode, retryAfter?: number, detail?: string): void { this.phase = p; this.#ev.phase(p, fail, retryAfter, detail); }
+  #set(p: Phase, fail?: FailCode, retryAfter?: number, detail?: string): void {
+    if (p !== this.phase || fail) note(`连接 ${p} ${fail ?? ''} ${detail ?? ''}`.trimEnd());
+    this.phase = p; this.#ev.phase(p, fail, retryAfter, detail);
+  }
 
   async start(): Promise<void> {
     if (!this.#resume && !this.#o.password && !(this.#o.hostPub && canUseIdentity())) { this.#set('failed', 'need-password'); return; }
+    note(`连接 开始，设备码 ${this.#o.id}，${this.#o.password ? '用密码' : '免密'}${'ticket' in this.#o.auth ? '，扫码协助' : ''}${this.#o.forceRelay ? '，始终中转' : ''}`);
     this.#set('connecting');
     try { await this.#attempt(); } catch (e) { this.#failed(e); }
   }
@@ -83,6 +88,7 @@ export class ViewerSession {
 
   #failed(e: unknown): void {
     if (this.#closed) return;
+    note(`连接 失败原因 ${(e as { code?: string }).code ?? (e as Error).message}`);
     const quota = this.#pipe?.quota;
     this.#teardown();
     this.#everLive = false;
@@ -171,6 +177,7 @@ export class ViewerSession {
     const iceServers = await this.#pipe!.iceServers();
     const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle', iceTransportPolicy: this.#o.forceRelay ? 'relay' : 'all' });
     this.#pc = pc;
+    watchLink(pc, '连接');
     const dc = this.#dc = openChannels(pc);
     const stream = new MediaStream();
     pc.ontrack = (e) => {
@@ -227,6 +234,7 @@ export class ViewerSession {
         try { await this.#attempt(); return; }
         catch (e) {
           if (this.#closed) return;
+          note(`连接 第 ${i + 1} 次重连没有成功：${(e as Error).message}`);
           if (e instanceof Ended || e instanceof Denied || (e instanceof SignalError && ['login', 'disabled', 'ticket', 'version'].includes(e.code))) { this.#failed(e); return; }
           if (e instanceof AuthError && (e.code === 'not-trusted' || e.code === 'host-unverified')) {
             this.#resume = null;
@@ -247,6 +255,7 @@ export class ViewerSession {
         this.#resume = { rid, secret: unb64(secret, 32) };
         const { t: _t, resume: _r, ...info } = m;
         this.host = info;
+        note(`连接 对方系统 ${info.platform}，显示器 ${info.displays.map((d) => `${d.width}×${d.height}`).join(' ')}，可操作 ${info.perms.control ? '是' : '否'}`);
         this.#ev.host(info);
         this.#ev.hidden(false);
         if (this.#hide) { if (info.hide) this.#ctl({ t: 'hide', on: true }); else this.#hide = false; } // after a reconnect
@@ -261,7 +270,7 @@ export class ViewerSession {
       case 'blocked':
         this.#ev.notice(m.reason === 'elevated' ? '对方前台是管理员权限的窗口。对方改用安装版随控后就能操作' : '对方正处于锁屏或管理员确认窗口。对方改用安装版随控后就能显示和操作');
         return;
-      case 'capture-error': this.#ev.notice(String(m.message).slice(0, 200)); return;
+      case 'capture-error': note(`连接 对方无法采集：${String(m.message).slice(0, 200)}`); this.#ev.notice(String(m.message).slice(0, 200)); return;
       case 'trusted': this.#o.hostPub = m.hostPub; this.#ev.trusted(m.hostPub); return;
       case 'trust-denied': this.#ev.trusted(null); return;
       case 'bye': this.#resume = null; this.#failed(new Ended(String(m.reason).slice(0, 100))); return;
@@ -307,6 +316,7 @@ export class ViewerSession {
     const v = { t: 'view' as const, quality, fps, maxW: Math.max(100, Math.round(maxW)), maxH: Math.max(100, Math.round(maxH)) };
     if (JSON.stringify(v) === JSON.stringify(this.#view)) return;
     this.#view = v; this.#ctl(v);
+    note(`连接 画质 ${quality} 上限 ${v.maxW}×${v.maxH} ${fps}fps`);
   }
   setDisplay(id: string): void { this.#ctl({ t: 'display', id }); }
   setAudio(on: boolean): void { this.#audio = on; this.#ctl({ t: 'audio', on }); }

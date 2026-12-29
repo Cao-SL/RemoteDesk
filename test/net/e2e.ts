@@ -1,7 +1,7 @@
 /** Full path on one machine: server + desktop host + browser viewer, from the first setup link to disabling an account. */
 import './guard.ts';
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron, chromium } from 'playwright-core';
@@ -54,6 +54,20 @@ try {
     await until('session gone', async () => (await state()).sessions.length === 0);
   }
   await app.evaluate(() => window.desk!.app!.update({ forceRelay: false }));
+
+  // Both sides can explain afterwards how the connections went, without giving anything away.
+  const s0 = await state(), folder = await host.evaluate(({ app: a }) => a.getPath('downloads')), file = await app.evaluate(() => window.desk!.app!.exportDiag());
+  if (!file) throw new Error('no report');
+  const theirs = readFileSync(join(folder, file), 'utf8');
+  await user.getByLabel('账号和设置').click();
+  const [down] = await Promise.all([user.waitForEvent('download'), user.getByRole('button', { name: '导出', exact: true }).click()]);
+  const ours = readFileSync(await down.path(), 'utf8');
+  await user.getByRole('button', { name: '完成' }).click();
+  for (const [who, text, want] of [['controlled side', theirs, ['来访 线路 直连', '来访 线路 中转', '来访 验证没有通过：bad-password', '采集 ', '编码 ', '受限于 ']], ['browser', ours, ['连接 线路 中转', '解码 ', '丢包 ', '始终中转']]] as const) {
+    for (const w of want) if (!text.includes(w)) throw new Error(`report of the ${who} lacks “${w}”:\n${text.slice(-1500)}`);
+    for (const [n, v] of Object.entries({ 'temporary password': s0.tempPassword, login: s0.settings.token, 'browser login': await user.evaluate(() => JSON.parse(localStorage.getItem('suidesk.token') ?? 'null') as string), 'device code': s0.id, 'relay password': '"credential"' })) if (v && text.includes(v)) throw new Error(`report of the ${who} contains the ${n}`);
+    pass(`report of the ${who}: ${text.split(/\r?\n/).filter((l) => l.includes(' 线路 ')).at(-1)}`);
+  }
 
   const used = await until('relay traffic is counted', async () => { await admin.reload(); await admin.getByRole('button', { name: '账号管理', exact: true }).click(); const t = await admin.locator('tr', { hasText: 'alice' }).locator('[data-l=本月中转]').innerText(); return /^0 B/.test(t) ? null : t; }, 40_000);
   pass(`relay traffic counted: ${used.replace(/\s+/g, ' ')}`);

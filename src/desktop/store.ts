@@ -18,7 +18,7 @@ export interface Persisted {
 
 /** Address built into this copy of the app (see scripts/build.mjs), so users never have to type one. */
 declare const __DEFAULT_SERVER__: string;
-const builtIn = () => process.env.SUIDESK_SERVER ?? __DEFAULT_SERVER__;
+export const builtIn = () => process.env.SUIDESK_SERVER ?? __DEFAULT_SERVER__;
 
 const defaults = (): Persisted => ({
   settings: {

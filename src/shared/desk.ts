@@ -133,6 +133,8 @@ export interface DeskApp {
   kick(sid: string): void;
   untrust(pub: string): void;
   logs(): Promise<LogEntry[]>;
+  /** Saves the diagnostic report and shows it in its folder. Resolves to the file name, or null when it could not be written. */
+  exportDiag(): Promise<string | null>;
   openViewer(id: string, password?: string, ticket?: string): void;
   relaunchElevated(): void;
 }
@@ -151,6 +153,6 @@ export interface DeskViewer {
 
 export interface DeskBar { onSessions(fn: (l: HostSessionInfo[]) => void): void; kickAll(): void; resize(w: number, h: number): void }
 
-export interface Desk { role: 'app' | 'host' | 'viewer' | 'bar'; platform: string; app?: DeskApp; host?: DeskHost; viewer?: DeskViewer; bar?: DeskBar }
+export interface Desk { role: 'app' | 'host' | 'viewer' | 'bar'; platform: string; /** A line for the diagnostic report. */ note?(text: string): void; app?: DeskApp; host?: DeskHost; viewer?: DeskViewer; bar?: DeskBar }
 
 declare global { interface Window { desk?: Desk } }

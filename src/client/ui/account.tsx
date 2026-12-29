@@ -6,7 +6,7 @@ import { APP_NAME } from '../../shared/protocol.ts';
 import { recents } from '../core/recents.ts';
 import { callOnce, SignalError, Signaling } from '../core/signaling.ts';
 import type { SigState } from '../core/signaling.ts';
-import { bytes, Code, copy, day, Modal, Qr, toast, when } from './common.tsx';
+import { bytes, Code, copy, day, DiagButton, Modal, Qr, toast, when } from './common.tsx';
 import { Icon } from './icons.tsx';
 import { osLabel } from './platform.ts';
 
@@ -85,6 +85,7 @@ export function Login({ server, setServer, device, done, note }: {
       <div class="actions between">
         <button class="quiet" onClick={() => setReset(!reset)}>没有账号或忘记密码</button>
         {setServer && !edit && <button class="quiet" onClick={() => { setUrl(server); setEdit(true); }}>更换服务器</button>}
+        <DiagButton quiet />
       </div>
       {reset && <p class="hint">账号由管理员创建。请联系管理员发给你一个链接，打开后就能设置密码。</p>}
     </Gate>

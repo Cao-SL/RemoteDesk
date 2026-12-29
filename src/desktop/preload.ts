@@ -11,6 +11,7 @@ const ports = (r: string) => ({ map: (ip: string, port: number) => call(`${r}:ma
 
 // Each window only receives the functions of its own role; the main process checks the role again.
 const desk: Desk = { role, platform: arg('desk-platform') };
+if (role === 'app' || role === 'host' || role === 'viewer') desk.note = (t) => tell(`${role}:note`, t);
 if (role === 'host') desk.host = {
   ports: ports('host'),
   ready: () => call('host:ready'), on: (k, fn) => on(`host:${k}`, fn),
@@ -29,7 +30,7 @@ if (role === 'host') desk.host = {
 if (role === 'app') desk.app = {
   state: () => call('app:state'), onState: (fn) => on('app:state', fn), update: (s) => call('app:update', s), setServer: (u) => call('app:set-server', u), setLogin: (t, u) => call('app:set-login', t, u),
   setPermanent: (p) => call('app:set-permanent', p), checkUpdate: () => call('app:check-update'), installUpdate: () => tell('app:install-update'), setUnattended: (p) => call('app:set-unattended', p), rotate: () => tell('app:rotate'), kick: (s) => tell('app:kick', s), untrust: (p) => tell('app:untrust', p),
-  logs: () => call('app:logs'), openViewer: (id, p, t) => tell('app:open-viewer', id, p, t), relaunchElevated: () => tell('app:elevate'),
+  logs: () => call('app:logs'), exportDiag: () => call('app:export-diag'), openViewer: (id, p, t) => tell('app:open-viewer', id, p, t), relaunchElevated: () => tell('app:elevate'),
 };
 if (role === 'viewer') desk.viewer = {
   ports: ports('viewer'),
