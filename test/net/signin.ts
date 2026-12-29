@@ -11,7 +11,9 @@ export function setupLink(env: Record<string, string | undefined>, url: string):
   return url + /\/#join=\S+/.exec(out)![0].slice(0);
 }
 export async function choosePassword(p: Page, link: string): Promise<void> {
-  await p.goto('about:blank'); await p.goto(link);
+  await p.goto('about:blank');
+  // The browser gives up a page load when an interface has just come up.
+  await p.goto(link).catch(async (e) => { if (!/NETWORK_CHANGED/.test(String(e))) throw e; await p.waitForTimeout(1000); await p.goto('about:blank'); await p.goto(link); });
   await p.locator('[name=new-password]').fill(PASS); await p.locator('[name=repeat-password]').fill(PASS);
   await p.getByRole('button', { name: '保存并登录', exact: true }).click();
 }

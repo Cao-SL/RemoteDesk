@@ -57,9 +57,9 @@ table inet filter {
   chain miniupnpd { }
   chain prerouting_miniupnpd { }
   chain postrouting_miniupnpd { }
-  chain fwd { type filter hook forward priority 0; policy accept; iifname "wan" jump miniupnpd; }
-  chain pre { type nat hook prerouting priority -101; iifname "wan" jump prerouting_miniupnpd; }
-  chain post { type nat hook postrouting priority 99; oifname "wan" jump postrouting_miniupnpd; }
+  chain from_wan { type filter hook forward priority 0; policy accept; iifname "wan" jump miniupnpd; }
+  chain nat_in { type nat hook prerouting priority -101; iifname "wan" jump prerouting_miniupnpd; }
+  chain nat_out { type nat hook postrouting priority 99; oifname "wan" jump postrouting_miniupnpd; }
 }
 NFT
   ns sd-ra iptables -A FORWARD -i wan -o lan -m conntrack --ctstate DNAT -j ACCEPT

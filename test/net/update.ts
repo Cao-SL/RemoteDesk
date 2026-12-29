@@ -9,7 +9,8 @@ import { createAccounts, setupLink, signInDesktop } from './signin.ts';
 
 const APP = 'C:\\Program Files\\SuiDesk\\SuiDesk.exe', NEXT = '9.9.9', PORT = 18643, url = `http://localhost:${PORT}`;
 const tmp = (n: string) => mkdtempSync(join(tmpdir(), `suidesk-${n}-`)), pass = (s: string) => console.log(`::notice::PASS ${s}`);
-const ps = (c: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', c], { encoding: 'utf8', timeout: 40_000 }).trim();
+const PS_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'psmodulepath'));
+const ps = (c: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', c], { encoding: 'utf8', timeout: 40_000, env: PS_ENV }).trim();
 /** Never hang without a word: tells the last thing that was waited for. */
 let at = 'start';
 setTimeout(() => { console.log(`::error::STUCK after: ${at}`); process.exit(2); }, 7 * 60_000).unref();

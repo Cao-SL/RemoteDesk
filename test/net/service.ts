@@ -25,7 +25,9 @@ const until = async <T>(what: string, fn: () => Promise<T | false | null | undef
   throw new Error(`timeout: ${what}${last ? ` (${last})` : ''}`);
 };
 const pass = (s: string) => { at = `PASS ${s}`; console.log(`::notice::PASS ${s}`); };
-const ps = (c: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', c], { encoding: 'utf8', timeout: 40_000 }).trim();
+// PowerShell 7, which starts this test, leaves its own module folders behind; Windows PowerShell cannot load those.
+const PS_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'psmodulepath'));
+const ps = (c: string) => execFileSync('powershell.exe', ['-NoProfile', '-Command', c], { encoding: 'utf8', timeout: 40_000, env: PS_ENV }).trim();
 const running = (s: string) => ps(`(Get-Service ${s}).Status`) === 'Running';
 const desktopNow = () => ps(`Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32")] public static extern IntPtr OpenInputDesktop(uint f, bool i, uint a); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr h, int i, System.Text.StringBuilder b, int n, out int l);'; $d=[W.U]::OpenInputDesktop(0,$false,1); $b=New-Object Text.StringBuilder 200; $l=0; [void][W.U]::GetUserObjectInformationW($d,2,$b,400,[ref]$l); "$b"`);
 
@@ -148,5 +150,5 @@ try {
   console.log('::error::service log ' + log.replace(/%/g, '%25').replace(/\r?\n/g, '%0A').slice(0, 3000));
   if (user) { await shot('fail').catch(() => {}); console.log('::error::page ' + (await user.innerText('body').catch(() => '')).replace(/\n/g, ' ').slice(0, 400)); }
 }
-await browser.close(); await app.a.close().catch(() => {}); server.kill();
+await Promise.race([Promise.all([browser.close(), app.a.close().catch(() => {})]), new Promise((r) => setTimeout(r, 15_000))]); server.kill();
 process.exit(code);

@@ -85,7 +85,8 @@ function showMain(): void {
 }
 
 function createHost(): void {
-  host = createWindow('host', 'host.html', { width: 300, height: 200, skipTaskbar: true });
+  const w = host = createWindow('host', 'host.html', { width: 300, height: 200, skipTaskbar: true });
+  w.on('closed', () => { if (host === w) host = null; });
   host.webContents.on('render-process-gone', (_e, d) => {
     console.error('host renderer gone', d.reason);
     for (const s of sessions) input.release(s.sid);
@@ -113,6 +114,8 @@ function updateBar(): void {
     width: 300, height: 44, x: a.x + a.width - 316, y: a.y + a.height - 60, frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
     resizable: false, minimizable: false, maximizable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true,
   });
+  const w = bar;
+  w.on('closed', () => { if (bar === w) bar = null; });
   bar.setAlwaysOnTop(true, 'screen-saver');
   bar.setContentProtection(true);
   bar.webContents.once('did-finish-load', () => { bar?.webContents.send('bar:sessions', sessions); bar?.showInactive(); });
@@ -537,7 +540,7 @@ else {
   app.on('before-quit', () => { quitting = true; host?.webContents.send('host:kick', '*'); });
   // Do not leave open ports behind on the router.
   let closed = false;
-  app.on('will-quit', (e) => { if (closed) return; e.preventDefault(); closed = true; void Promise.race([unmapAll(), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.quit()); });
+  app.on('will-quit', (e) => { if (closed) return; e.preventDefault(); closed = true; void Promise.race([unmapAll(), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.exit(0)); });
   void app.whenReady().then(async () => {
     await startService();
     store = new Store(MACHINE ? service!.config! : undefined);

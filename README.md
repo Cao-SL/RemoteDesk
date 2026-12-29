@@ -40,9 +40,19 @@ docker compose exec suidesk node server/server.mjs --setup-link   # 打印管理
 **用户**：
 
 1. 打开管理员发来的链接，设置密码。
-2. 运行 `release/SuiDesk-Setup-1.2.0.exe`（或免安装的 Portable 版）。安装包没有代码签名，Windows 会提示“未知发布者”。
+2. 运行 `release/SuiDesk-Setup-1.3.0.exe`，安装时确认一次管理员权限（也有免安装的 Portable 版，功能较少，见下表）。安装包没有代码签名，Windows 会提示“未知发布者”。
 3. 用同一账号登录。之后开机自动上线，不用再登录。
 4. 在另一台电脑上打开随控，或用手机浏览器打开服务器地址，登录同一账号，在“我的电脑”里点要连接的那台，输入它的密码。信任之后可以免密。
+
+**重启后、没人登录时也要能连**：在“安全”里打开“登录前也能连接”，设一个永久密码。
+
+| | 安装版 | 便携版 |
+|---|---|---|
+| 锁屏、UAC 弹窗、管理员窗口 | 能看能操作 | 看不到锁屏和 UAC；管理员窗口需要以管理员身份重启随控 |
+| 没人登录 Windows 时连接 | 可以 | 不可以 |
+| 自动更新 | 有 | 只提示有新版本 |
+
+**远程开机**：电脑关机或睡眠后，“我的电脑”里会出现“开机”。前提是它的主板和网卡开启了网络唤醒、插着网线，并且同一局域网里有另一台登录同一账号、正在运行随控的电脑。
 
 **请别人帮忙**：在自己电脑上点“扫码协助”，让对方扫码或打开链接。对方不需要账号，链接 10 分钟内有效，只能给一个人用一次。
 
@@ -55,7 +65,7 @@ docker compose exec suidesk node server/server.mjs --setup-link   # 打印管理
 ```bash
 npm ci
 SUIDESK_NET_TEST=1 npm run test:net   # 信令、STUN/TURN
-bash test/net/nat.sh cone           # 仅 Linux，需先设置 SUIDESK_NET_TEST=1：模拟双路由器，可选 cone / sym / noudp
+bash test/net/nat.sh cone           # 仅 Linux，需先设置 SUIDESK_NET_TEST=1：模拟双路由器，可选 cone / sym / upnp / v6 / noudp
 SUIDESK_NET_TEST=1 npm run test:e2e   # 服务器 + 真实桌面端 + 浏览器，直连与强制中转各一遍（需要图形界面和 Edge/Chrome）
 ```
 
@@ -72,11 +82,12 @@ PowerShell 里先执行 `$env:SUIDESK_NET_TEST='1'`。不设这个变量，两�
 
 ## 已知限制
 
-- **UAC 弹窗和锁屏界面看不到、点不了。** Windows 把它们放在安全桌面，只有以 SYSTEM 身份运行的系统服务才能访问，本版没有做这个服务。远程锁定电脑后也无法远程解锁。
-- 操作管理员窗口（如任务管理器）需要在“设置”里以管理员身份重启随控。
+- 锁屏和 UAC 画面只显示主显示器，帧率约 20。
+- “隐藏对方屏幕内容”用黑色窗口盖住显示器，开始菜单等系统界面打开时可能露出；锁屏界面不会被盖住。需要 Windows 10 2004 以上。
+- 从 1.2 及更早版本升级需要手动安装一次，之后才能自动更新。
 - 画面里带着对方的真实光标（Electron 采集接口去不掉）。延迟超过 25 ms 时，本地会多显示一个跟手的小圆点。
 - 不支持控制手机。Linux 的 Wayland 会话不支持输入注入。
-- 剪贴板只同步文字。
+- 剪贴板同步文字和图片（20 MB 以内），文件请用文件传输。
 
 ## 开发
 
@@ -95,5 +106,8 @@ npm run dist:win     # 打包。先设 SUIDESK_DEFAULT_SERVER=https://你的域�
 | `src/client/core` | 被控引擎、控制会话、手势、文件传输 |
 | `src/client/ui` | 桌面、网页、手机共用的界面 |
 | `src/desktop` | Electron 主进程、系统输入注入、文件访问 |
+| `native` | Windows 系统服务（C#，用系统自带的编译器生成）、安装脚本、更新公钥 |
+
+发布更新：改 `package.json` 的版本，`npm run dist:win`，再 `node scripts/release.mjs` 签名，把 `release/update` 里的两个文件放到服务器，见 [docs/SERVER.md](docs/SERVER.md)。签名私钥 `update-key.local.pem` 不在仓库里，**丢了就无法再给已安装的电脑推送更新，请另外备份**。
 
 服务器的全部环境变量见 [docs/SERVER.md](docs/SERVER.md)，安全设计见 [docs/SECURITY.md](docs/SECURITY.md)。
