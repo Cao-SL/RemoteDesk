@@ -111,13 +111,14 @@ export class Diag {
     return ['随控诊断信息', `生成于 ${t.getFullYear()}-${stamp(t)}（UTC${zone < 0 ? '' : '+'}${zone}）`, '不含密码、密钥、服务器地址和传输的文件名；IP 地址和设备码只保留一部分。发出前可以先看一遍。', ...out.map((l) => l && scrub(l, this.#hide).trimEnd())].join('\r\n') + '\r\n';
   }
 
-  /** Into the downloads folder, then shown there. Returns the name of the file. */
+  /** Into the downloads folder, then shown there where that is safe. Returns the name of the file. */
   save(text: string): string {
     const t = new Date(), name = `随控诊断-${t.getFullYear()}${two(t.getMonth() + 1)}${two(t.getDate())}-${two(t.getHours())}${two(t.getMinutes())}${two(t.getSeconds())}.txt`;
     const dir = app.getPath('downloads'), path = join(dir, name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path, '\ufeff' + text, { mode: 0o600 });
-    shell.showItemInFolder(path);
+    // On Linux this waits for a program outside, and without a file manager it waits forever, with the whole app standing still.
+    if (process.platform !== 'linux') shell.showItemInFolder(path);
     return name;
   }
 }

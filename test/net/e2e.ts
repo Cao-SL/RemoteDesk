@@ -14,7 +14,9 @@ const until = async <T>(what: string, fn: () => Promise<T | false | null | undef
   throw new Error(`timeout: ${what}`);
 };
 const PORT = 18443, url = `http://localhost:${PORT}`, srvEnv = { TLS: 'off', PORT: String(PORT), TURN_PORT: '13478', PUBLIC_HOST: 'localhost', DATA_DIR: tmp('srv') };
-const pass = (s: string) => console.log(`${process.env.GITHUB_ACTIONS ? '::notice::' : ''}PASS ${s}`);
+let at = 'start';
+const pass = (s: string) => { at = s; console.log(`${process.env.GITHUB_ACTIONS ? '::notice::' : ''}PASS ${s}`); };
+setTimeout(() => { console.log(`::error::STUCK after: ${at}`); process.exit(2); }, 6 * 60_000).unref();
 const server = spawn(process.execPath, ['dist/server/server.mjs'], { env: { ...process.env, ...srvEnv }, stdio: 'inherit' });
 const host = await _electron.launch({ args: ['.'], env: { ...process.env, SUIDESK_SERVER: url, SUIDESK_PROFILE: tmp('host') } as Record<string, string> });
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL ?? (process.platform === 'win32' ? 'msedge' : 'chrome') });
