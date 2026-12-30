@@ -286,4 +286,4 @@ if (realCert) {
   }, 3600_000).unref();
 }
 
-for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { devices.flush(); accounts.flush(); process.exit(0); });
+for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => { hub.flush(); devices.flush(); accounts.flush(); process.exit(0); });

@@ -94,6 +94,7 @@ export class Accounts {
 
   get hasAdmin(): boolean { return [...this.#users.values()].some((u) => u.admin && u.pw); }
   user(id: string): User | undefined { return this.#users.get(id); }
+  named(name: unknown): User | undefined { const n = normalizeName(name); return [...this.#users.values()].find((u) => u.name === n); }
   users(): User[] { return [...this.#users.values()]; }
   device(id: string): Device | undefined { return this.#devices.get(id); }
   devices(user: string): Device[] { return [...this.#devices.values()].filter((d) => d.user === user); }

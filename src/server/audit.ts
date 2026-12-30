@@ -26,18 +26,23 @@ export class Audit {
     if (!existsSync(this.#file)) return [];
     return readFileSync(this.#file, 'utf8').split('\n').flatMap((l) => { try { const e = l && JSON.parse(l); return e && typeof e.at === 'number' ? [e as Stored] : []; } catch { return []; } }); // a crash may leave half a line
   }
-  /** Customers' own entries go first, so nobody can push the administrator's out by causing many. */
+  /** What strangers can cause goes first, then what customers did themselves, so nobody can push the administrator's entries out. */
   #trim(): void {
-    const all = this.#read(), admin = all.filter((e) => e.a).slice(-this.#keep), rest = this.#keep - admin.length, own = all.filter((e) => !e.a);
-    const l = [...admin, ...(rest > 0 ? own.slice(-rest) : [])].sort((a, b) => a.at - b.at);
+    const last = (l: Stored[], n: number) => (n > 0 ? l.slice(-n) : []), all = this.#read(), failed = all.filter((e) => e.op === 'login-failed');
+    const admin = last(all.filter((e) => e.a), this.#keep), some = Math.min(failed.length, Math.floor(this.#keep / 10));
+    const own = last(all.filter((e) => !e.a && e.op !== 'login-failed'), this.#keep - admin.length - some);
+    const l = [...admin, ...own, ...last(failed, this.#keep - admin.length - own.length)].sort((a, b) => a.at - b.at);
     writeFileSync(this.#file + '.tmp', l.map((e) => JSON.stringify(e) + '\n').join(''), { mode: 0o600 });
     renameSync(this.#file + '.tmp', this.#file);
   }
 
+  /** Failed sign-ins since then, oldest first. */
+  failed(since: number): AuditEntry[] { return this.#read().filter((e) => e.op === 'login-failed' && e.at >= since); }
+
   /** Newest first, older than `before`. */
-  list(before: unknown, find: unknown): { list: AuditEntry[]; more: boolean } {
+  list(before: unknown, find: unknown, failed: unknown = false): { list: AuditEntry[]; more: boolean } {
     const q = String(find ?? '').trim().toLowerCase().slice(0, 80), b = typeof before === 'number' && before > 0 ? before : Infinity;
-    const l = this.#read().filter((e) => e.at < b && (!q || [e.who, e.target, e.item, e.ip, e.device].some((x) => x?.toLowerCase().includes(q)))).sort((x, y) => y.at - x.at);
+    const l = this.#read().filter((e) => e.at < b && (failed !== true || e.op === 'login-failed') && (!q || [e.who, e.target, e.item, e.ip, e.device].some((x) => x?.toLowerCase().includes(q)))).sort((x, y) => y.at - x.at);
     return { list: l.slice(0, PAGE).map(({ a: _a, ...e }) => e), more: l.length > PAGE };
   }
 }

@@ -202,3 +202,19 @@ test('what the administrator does is recorded, without secrets, and only the adm
   assert.equal(await client(w.hub).call('audit'), 'forbidden');
   await login(w, 'admin', 'web'); assert.equal((await read())[0].op, 'login');
 });
+
+test('failed sign-ins reach the record, without what was typed', async () => {
+  const w = await world(), { token } = await client(w.hub).call('claim', { invite: createSetup(w.dir), pass: PASS, device: { name: 'Admin PC', os: 'win32', kind: 'web' } }), { c: admin } = await signedIn(w, 'admin', 'web', token);
+  await w.user('dora'); const off = await w.user('erik'); w.accounts.edit(off, { ...LIM, disabled: true });
+  const s = client(w.hub), device = { name: 'Some phone', os: 'x', kind: 'web' }, go = (user: string, pass: string) => s.call('login', { user, pass, device });
+  assert.equal(await go('dora', 'wrong-one-1'), 'bad-login'); assert.equal(await go('Dora', 'wrong-one-2'), 'bad-login');
+  assert.equal(await go('my-secret-pw', 'wrong-one-3'), 'bad-login'); assert.equal(await go('erik', PASS), 'disabled'); assert.ok((await go('dora', PASS)).token);
+  for (let i = 0; i < 5; i++) await go('dora', 'wrong-one-1');
+  assert.equal(await go('dora', PASS), 'rate-limited');
+  w.hub.flush();
+  const l = (await admin.call('audit', { failed: true })).list as any[];
+  assert.deepEqual(l.map((e) => [e.target, e.reason, e.more]).reverse(), [['dora', 'password', undefined], [undefined, 'unknown', undefined], ['erik', 'disabled', undefined], ['dora', 'limited', undefined], ['dora', 'password', 6]]);
+  assert.equal(l[0].ip, s.ip); assert.equal(l[0].device, 'Some phone'); assert.equal((await admin.call('users')).failed, 10);
+  const raw = readFileSync(join(w.dir, Audit.FILE), 'utf8'); for (const x of ['wrong-one', 'my-secret-pw', PASS]) assert.ok(!raw.includes(x));
+  assert.equal(await (await signedIn(w, 'dora', 'web', (await client(w.hub).call('login', { user: 'dora', pass: PASS, device })).token)).c.call('audit', { failed: true }), 'forbidden');
+});

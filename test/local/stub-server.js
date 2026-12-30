@@ -16,13 +16,14 @@
   const web = { who: 'admin', device: 'Windows 浏览器', ip: '203.0.113.9' }, log = [
     { at: now - 0.2 * H, op: 'edit', ...web, target: 'studio-9', changes: { disabled: [false, true] } }, { at: now - 1 * H, op: 'edit', ...web, target: 'mingda', changes: { quota: [50 * GB, 100 * GB], expires: [0, now + 200 * 24 * H], maxDevices: [3, 5] } },
     { at: now - 2 * H, op: 'device', who: 'dr.chen', device: 'iPhone', ip: '198.51.100.20', item: '诊所前台' }, { at: now - 3 * H, op: 'add', ...web, target: 'laowang', changes: { label: [null, ''], expires: [null, 0], maxDevices: [null, 5], quota: [null, 100 * GB] } },
-    { at: now - 4 * H, op: 'signout', ...web, target: 'mingda', item: '3' }, { at: now - 5 * H, op: 'login', ...web }, { at: now - 6 * H, op: 'setup', who: '' },
+    { at: now - 4 * H, op: 'signout', ...web, target: 'mingda', item: '3' },
+    { at: now - 4.2 * H, op: 'login-failed', who: '', target: 'admin', device: 'Linux 浏览器', ip: '198.51.100.77', reason: 'password', more: 14 }, { at: now - 4.3 * H, op: 'login-failed', who: '', device: 'Linux 浏览器', ip: '198.51.100.77', reason: 'unknown' }, { at: now - 5 * H, op: 'login', ...web }, { at: now - 6 * H, op: 'setup', who: '' },
   ];
   const ops = {
-    audit: (a) => { const l = log.filter((e) => e.at < (a.before ?? Infinity) && JSON.stringify(e).includes(a.find || '')); return { list: a.before ? l : l.slice(0, 5), more: !a.before && l.length > 5 }; },
+    audit: (a) => { const l = log.filter((e) => e.at < (a.before ?? Infinity) && (!a.failed || e.op === 'login-failed') && JSON.stringify(e).includes(a.find || '')); return { list: a.before ? l : l.slice(0, 5), more: !a.before && l.length > 5 }; },
     login: (a) => (a.pass === 'twostep12' && !a.code ? 'code' : a.pass === 'twostep12' && a.code !== '123456' ? 'bad-code' : a.pass === 'goodpass12' || a.pass === 'twostep12' ? { token: 'd0.stub-token', name: a.user } : 'bad-login'),
     claim: (a) => (a.invite.startsWith('used') ? 'invite' : { token: 'd0.stub-token', name: 'laowang', admin: false }),
-    devices: () => devices.map((d) => (window.desk ? d : { ...d, self: d.id === 'd3' })), users: () => ({ users, online: 4, sessions: 1, backup: now - 5 * H }), addUser: () => ({ id: 'u9', invite: 'N'.repeat(32) }), invite: () => ({ invite: 'M'.repeat(32) }),
+    devices: () => devices.map((d) => (window.desk ? d : { ...d, self: d.id === 'd3' })), users: () => ({ users, online: 4, sessions: 1, backup: now - 5 * H, failed: 16 }), addUser: () => ({ id: 'u9', invite: 'N'.repeat(32) }), invite: () => ({ invite: 'M'.repeat(32) }),
     totp: (a) => (a.pass === 'goodpass12' ? { secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', uri: 'otpauth://totp/SuiDesk:admin?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=SuiDesk' } : 'bad-login'),
     totpOn: (a) => (a.code === '123456' ? {} : 'bad-code'), backup: (a) => (a.pass === 'goodpass12' ? { name: 'suidesk-test.json', text: '{}' } : 'bad-login'),
     assist: () => ({ ticket: 'T'.repeat(24), until: Date.now() + 6e5 }),

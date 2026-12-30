@@ -110,6 +110,8 @@ app.whenReady().then(async () => {
   check('records say what was done, to whom, by whom', /停用账号\s+studio-9/.test(rec) && /电脑数 3 → 5/.test(rec) && /每月中转 50\.00 GB → 100\.00 GB/.test(rec) && /有效期 长期 → /.test(rec) && /移除设备\s+dr\.chen\s+诊所前台/.test(rec) && /203\.0\.113\.9/.test(rec) && await fits(w), rec.slice(0, 300));
   await click(w, '更早的记录'); rec = await text(w); check('older records can be loaded', /服务器上直接操作/.test(rec) && /停用账号/.test(rec) && !/更早的记录/.test(rec));
   await J(w, `(()=>{const i=document.querySelector('[aria-label=搜索操作记录]'); i.value='dr.chen'; i.dispatchEvent(new Event('input',{bubbles:true}));})()`); await sleep(600); check('records can be searched', !/studio-9/.test(await text(w)) && /诊所前台/.test(await text(w)));
+  await J(w, 'document.querySelector("[aria-label=返回账号管理]").click()'); await sleep(400); await J(w, '[...document.querySelectorAll("button")].find(b=>b.textContent.startsWith("24 小时内登录失败")).click()'); await sleep(400); rec = await text(w); await shot(w, 'admin-failed');
+  check('failed sign-ins are listed on their own', /登录失败\s+admin\s+密码不正确\s+10 分钟内又试了 14 次\s+未登录\s+Linux 浏览器 · 198\.51\.100\.77/.test(rec) && /没有这个账号/.test(rec) && !/停用账号/.test(rec), rec.slice(0, 300));
   await J(w, 'document.querySelector("[aria-label=返回账号管理]").click()'); await sleep(300);
   await click(w, '新建账号'); await fill(w, { name: '王 五' }); await click(w, '创建'); check('bad user name is explained', /用户名为 2 到 40/.test(await text(w)));
   await fill(w, { name: 'WangWu', label: '王五', until: '2027-06-30' }); await shot(w, 'admin-new'); await click(w, '创建'); await sleep(300);

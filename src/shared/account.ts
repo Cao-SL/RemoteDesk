@@ -40,7 +40,9 @@ export interface UserInfo extends Limits {
   computers: number; online: number;
 }
 
-export type AuditOp = 'add' | 'edit' | 'invite' | 'signout' | 'remove' | 'backup' | 'device' | 'claim' | 'login' | 'password' | 'totp-on' | 'totp-off' | 'setup' | 'restore';
+export type AuditOp = 'add' | 'edit' | 'invite' | 'signout' | 'remove' | 'backup' | 'device' | 'claim' | 'login' | 'password' | 'totp-on' | 'totp-off' | 'setup' | 'restore' | 'login-failed';
+/** `code` and `disabled` mean that the password was right. `limited`: turned away before it was looked at. `many`: from too many addresses to list. */
+export type FailReason = 'password' | 'unknown' | 'code' | 'disabled' | 'limited' | 'many';
 /** Something that was done to an account or a device. Names are kept as they were, so it can still be read after they are gone. */
 export interface AuditEntry {
   at: number; op: AuditOp;
@@ -51,6 +53,8 @@ export interface AuditEntry {
   /** Name of the removed device, or how many were signed out. */
   item?: string;
   /** What was different before and after. */
+  /** Of a failed sign-in, and how many more like it followed the first within ten minutes. */
+  reason?: FailReason; more?: number;
   changes?: { [K in keyof Limits]?: [Limits[K] | null, Limits[K]] };
 }
 
@@ -74,11 +78,12 @@ export interface Ops {
   /** Other computers of the account that are on send the wake-up call; resolves to how many were asked. */
   wake: { in: { id: string }; out: { asked: number } };
   assist: { in: {}; out: { ticket: string; until: number } };
-  users: { in: {}; out: { users: UserInfo[]; online: number; sessions: number; backup: number } };
+  /** `failed`: sign-ins that failed within 24 hours. */
+  users: { in: {}; out: { users: UserInfo[]; online: number; sessions: number; backup: number; failed: number } };
   /** Everything needed to restore the service. Asks for the password again, as it holds everyone's password hashes. */
   backup: { in: { pass: string; code?: string }; out: { name: string; text: string } };
   /** What was done to accounts and devices, newest first. `before`: time of the last entry already there. */
-  audit: { in: { before?: number; find?: string }; out: { list: AuditEntry[]; more: boolean } };
+  audit: { in: { before?: number; find?: string; /** Only failed sign-ins. */ failed?: boolean }; out: { list: AuditEntry[]; more: boolean } };
   addUser: { in: { name: string } & Limits; out: { id: string; invite: string } };
   editUser: { in: { id: string } & Limits; out: {} };
   /** New invitation for an existing account; signed-in devices stay signed in. */

@@ -1,13 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { MAX_WS_MESSAGE, PROTOCOL } from '../shared/protocol.ts';
+import { MAX_WS_MESSAGE, PROTOCOL, safeLabel } from '../shared/protocol.ts';
 import type { ClientMsg, IceServer, ServerError, ServerMsg } from '../shared/protocol.ts';
-import type { AuditEntry, DeviceInfo, Limits, NewDevice, Op, Ops, UserInfo } from '../shared/account.ts';
+import type { AuditEntry, DeviceInfo, FailReason, Limits, NewDevice, Op, Ops, UserInfo } from '../shared/account.ts';
 import { lv } from '../shared/bytes.ts';
 import { verifySig } from '../shared/identity.ts';
 import { OpError } from './accounts.ts';
 import type { Accounts, Device, User } from './accounts.ts';
 import type { Audit } from './audit.ts';
 import type { DeviceStore } from './devices.ts';
+import { Failures } from './failures.ts';
 import { ipBucket, RateLimiter } from './limits.ts';
 
 export interface Socket { send(s: string): void; close(): void }
@@ -49,7 +50,7 @@ const changes = (from: Limits | null, to: Limits): AuditEntry['changes'] => Obje
  * It never sees device passwords, SDP or candidates; the worst a compromised hub can do is refuse service.
  */
 export class Hub {
-  #o: HubOptions; #a: Accounts;
+  #o: HubOptions; #a: Accounts; #failures: Failures;
   #clients = new Set<Client>();
   #hosts = new Map<string, Client>();
   #sessions = new Map<string, Session>();
@@ -65,7 +66,7 @@ export class Hub {
   #traffic = new RateLimiter(600, 20);
 
   constructor(o: HubOptions) {
-    this.#o = o; this.#a = o.accounts;
+    this.#o = o; this.#a = o.accounts; this.#failures = new Failures(o.audit, o.log);
     setInterval(() => this.#sweep(), 15_000).unref();
     setInterval(() => this.#a.prune(), 6 * 3600_000).unref();
   }
@@ -85,6 +86,9 @@ export class Hub {
     this.#o.log(`账号 ${this.#a.user(account)?.name} 本月中转流量已用完，之后只能直连`);
     this.#o.stopRelay(account);
   }
+
+  /** Before the service ends. */
+  flush(): void { this.#failures.flush(); }
 
   mayRelay(account: string): boolean { const u = this.#a.user(account); return !!u && !this.#a.blocked(u) && !this.#a.overQuota(u); }
 
@@ -254,10 +258,16 @@ export class Hub {
     } finally { c.busy--; }
   }
 
+  /** The name is only kept when there is such an account: people also type their password into that field. */
+  #failed(c: Client, a: { user?: unknown; device?: NewDevice }, reason: FailReason): void {
+    const target = this.#a.named(a.user)?.name;
+    this.#failures.add({ reason: reason === 'password' && !target ? 'unknown' : reason, target, ip: c.ip, device: safeLabel(a.device?.name) });
+  }
+
   async #run(c: Client, op: Op, a: any): Promise<Ops[Op]['out']> {
     const A = this.#a;
     if (op === 'login' || op === 'claim') {
-      if (!this.#loginByIp.take(ipBucket(c.ip))) throw new OpError('rate-limited', 60);
+      if (!this.#loginByIp.take(ipBucket(c.ip))) { if (op === 'login') this.#failed(c, a, 'limited'); throw new OpError('rate-limited', 60); }
       const d = a.device as NewDevice;
       if (op === 'claim') {
         const r = await A.claim(a.invite, a.pass, d);
@@ -265,8 +275,13 @@ export class Hub {
         this.#record(c, r.user, 'claim', {}, A.auth(r.token)?.device.name);
         return { token: r.token, name: r.user.name, admin: r.user.admin };
       }
-      if (!this.#loginByName.take(String(a.user).toLowerCase().slice(0, 60))) throw new OpError('rate-limited', 60);
-      const r = await A.login(a.user, a.pass, d, a.code);
+      if (!this.#loginByName.take(String(a.user).toLowerCase().slice(0, 60))) { this.#failed(c, a, 'limited'); throw new OpError('rate-limited', 60); }
+      const r = await A.login(a.user, a.pass, d, a.code).catch((e) => {
+        // `code` alone is no failure: everybody with two-step verification is asked for it after the password.
+        const why = e instanceof OpError && ({ 'bad-login': 'password', 'bad-code': 'code', disabled: 'disabled' } as Partial<Record<ServerError, FailReason>>)[e.code];
+        if (why) this.#failed(c, a, why);
+        throw e;
+      });
       this.#o.log(`账号 ${r.user.name} 登录 (${c.ip})`);
       if (r.user.admin) this.#record(c, r.user, 'login', {}, A.auth(r.token)?.device.name);
       this.#changed(r.user.id);
@@ -322,8 +337,8 @@ export class Hub {
     if (!user.admin) throw new OpError('forbidden');
     const target = (): User => { const u = A.user(String(a.id)); if (!u) throw new OpError('invalid'); return u; };
     switch (op) {
-      case 'users': return { users: A.users().map((u) => this.#info(u)), online: this.#hosts.size, sessions: [...this.#sessions.values()].filter((s) => s.granted).length, backup: this.#o.backups?.last() ?? 0 };
-      case 'audit': return this.#o.audit?.list(a.before, a.find) ?? { list: [], more: false };
+      case 'users': return { users: A.users().map((u) => this.#info(u)), online: this.#hosts.size, sessions: [...this.#sessions.values()].filter((s) => s.granted).length, backup: this.#o.backups?.last() ?? 0, failed: this.#failures.recent };
+      case 'audit': return this.#o.audit?.list(a.before, a.find, a.failed) ?? { list: [], more: false };
       case 'backup': {
         if (!this.#o.backups) throw new OpError('unavailable');
         if (!this.#loginByIp.take(ipBucket(c.ip)) || !this.#loginByName.take(user.name)) throw new OpError('rate-limited', 60);
