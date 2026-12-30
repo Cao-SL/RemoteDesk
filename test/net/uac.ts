@@ -17,14 +17,13 @@ const box = () => t.user.evaluate(() => {
   for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) > 200) { cols[i]++; rows[y]++; } }
   const range = (a: Uint32Array, n: number) => { const l = [...a].map((k, i) => (k > n ? i : -1)).filter((i) => i >= 0); return [l[0] ?? -1, l.at(-1) ?? -1]; };
   const [l, r] = range(cols, 40), [u, b] = range(rows, 80);
-  // The two buttons, close together: the lowest line of the dialog with two long pieces that are not bright.
+  // Of the two wide buttons only "No", which has the focus, is dark. "Yes" is its mirror image on the left.
   for (let y = b - 8; y > b - (b - u) * 0.35; y--) {
-    const runs: number[][] = [];
-    for (let i = l + 12; i < r - 12; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) > 200) continue; const e = runs.at(-1); if (e && i - e[1] < 3) e[1] = i; else runs.push([i, i]); }
-    const long = runs.filter(([p, q]) => q - p > 50);
-    if (long.length === 2) return { W, H, l, r, u, b, yes: { x: (long[0][0] + long[0][1]) / 2, y: y - 8 }, runs: long };
+    const dark: number[] = [];
+    for (let i = l + 12; i < r - 12; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) <= 200) dark.push(i); }
+    if (dark.length > 150 && dark[0] > (l + r) / 2 - 20) return { W, H, l, r, u, b, yes: { x: l + r - (dark[0] + dark.at(-1)!) / 2, y: y - 8 } };
   }
-  return { W, H, l, r, u, b, yes: null, runs: [] };
+  return { W, H, l, r, u, b, yes: null };
 });
 /** Part of the picture in letters, fine enough to read. */
 const close = (x: number, y: number) => t.user.evaluate(([cx, cy]) => { const v = document.querySelector('video')!, W = 110, H = 26, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d')!; g.drawImage(v, cx - 110, cy - 39, 220, 78, 0, 0, W, H); const d = g.getImageData(0, 0, W, H).data, l = Array.from({ length: W * H }, (_, i) => (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3), lo = Math.min(...l), hi = Math.max(...l) - lo || 1; return Array.from({ length: H }, (_, r) => l.slice(r * W, r * W + W).map((b) => '_.:-=+*#%@'[Math.floor((b - lo) / hi * 9.99)]).join('')).join('\n'); }, [x, y]);
@@ -81,8 +80,8 @@ $f.Add_Shown({ $f.Activate(); [void]$b.Focus(); [IO.File]::WriteAllText('${TYPED
   console.log(`::notice::prompt at ${JSON.stringify(b)}`);
   if (!b.yes) throw new Error('buttons not found in the picture');
   const x = v.x + (v.width - b.W * s) / 2 + b.yes.x * s, y = v.y + (v.height - b.H * s) / 2 + b.yes.y * s;
-  seen.push(await close(b.yes.x + 50, b.yes.y));
-  await t.user.mouse.move(x - 30, y - 20); await t.user.mouse.move(x, y, { steps: 5 }); await t.user.waitForTimeout(500); await shot('uac-2-pointing'); seen.push(await close(b.yes.x + 50, b.yes.y));
+  seen.push(await close(b.yes.x, b.yes.y));
+  await t.user.mouse.move(x - 30, y - 20); await t.user.mouse.move(x, y, { steps: 5 }); await t.user.waitForTimeout(500); await shot('uac-2-pointing'); seen.push(await close(b.yes.x, b.yes.y));
   await t.user.mouse.click(x, y);
   await until('answered', async () => read(ANSWER)); await closed();
   if (read(ANSWER) === 'accepted') { pass('prompt accepted with the mouse'); await use('mouse1'); pass('the administrator window that opened takes the keyboard'); }

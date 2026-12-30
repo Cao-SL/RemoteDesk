@@ -42,6 +42,7 @@ static class Program {
         case "agent": return Agent.Run(a[1], int.Parse(a[2]));
         case "install": Setup.Install(); return 0;
         case "stop": Setup.Stop(); return 0;
+        case "close": Setup.Close(); return 0;
         case "uninstall": Setup.Uninstall(); return 0;
         case "enable": Setup.Enable(a[1]); return 0;
         default: Console.WriteLine("SuiDesk service " + Build.Version); return 1;
@@ -112,36 +113,21 @@ static class Setup {
     using (Process p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"), "advfirewall firewall delete rule name=all program=\"" + Program.App + "\"") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(15000);
     try { EventLog.DeleteEventSource(Program.Name); } catch { }
   }
-  /// <summary>Windows made a user folder for the stand-in's account the first time it ran, and may keep its registry part loaded.</summary>
+  /// <summary>Windows made a user folder for the stand-in's account the first time it ran, and keeps its registry part loaded until the next restart.</summary>
   static void DropProfile(string sid) {
-    string why = "";
-    for (int i = 0; i < 20 && Native.HasProfile(sid); i++) {
+    int code = 0;
+    for (int i = 0; i < 10 && Native.HasProfile(sid); i++) {
       if (Native.DeleteProfileW(sid, null, null)) return;
-      why = "delete " + Marshal.GetLastWin32Error();
-      bool was;
-      Native.RtlAdjustPrivilege(17, true, false, out was); Native.RtlAdjustPrivilege(18, true, false, out was); // backup and restore: needed to unload
-      why += ", unload " + Native.RegUnLoadKeyW(new IntPtr(unchecked((int)0x80000003)), sid + "_Classes") + " " + Native.RegUnLoadKeyW(new IntPtr(unchecked((int)0x80000003)), sid);
+      code = Marshal.GetLastWin32Error();
+      // Nothing of the account runs any more and its service is gone, so nobody misses it.
+      if (i > 1) Native.Unload(sid);
       Thread.Sleep(500);
     }
-    if (why == "") return;
-    Program.Log("folder of the service account is in use, the rest goes at the next restart: " + why);
-    const string list = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\";
-    string dir;
-    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(list + sid)) dir = k == null ? null : k.GetValue("ProfileImagePath") as string;
-    // Nothing but the folder Windows names after this account.
-    if (dir == null || !string.Equals(Path.GetFileName(dir), Program.HostName, StringComparison.OrdinalIgnoreCase)) return;
-    Remove(dir);
-    Registry.LocalMachine.DeleteSubKeyTree(list + sid, false);
+    if (Native.HasProfile(sid)) Program.Log("folder of the service account was not removed: " + code);
   }
-  /// <summary>Deletes what can be deleted now and has Windows delete the rest when it starts next. Links are removed, not followed.</summary>
-  static void Remove(string path) {
-    try {
-      FileAttributes a = File.GetAttributes(path);
-      bool dir = (a & FileAttributes.Directory) != 0;
-      if (dir && (a & FileAttributes.ReparsePoint) == 0) foreach (string x in Directory.GetFileSystemEntries(path)) Remove(x);
-      if ((a & FileAttributes.ReparsePoint) == 0) File.SetAttributes(path, dir ? FileAttributes.Directory : FileAttributes.Normal);
-      if (dir) Directory.Delete(path, false); else File.Delete(path);
-    } catch (Exception) { Native.MoveFileExW(path, null, 4); }
+  /// <summary>For the installer, where it cannot end the program itself.</summary>
+  public static void Close() {
+    foreach (Process p in Process.GetProcessesByName("SuiDesk")) try { if (string.Equals(p.MainModule.FileName, Program.App, StringComparison.OrdinalIgnoreCase)) { p.Kill(); p.WaitForExit(5000); } } catch { }
   }
   /// <summary>"Start with Windows", which every user switches on for themselves. Only those signed in can be reached.</summary>
   static void ForgetStart() {
@@ -642,9 +628,24 @@ static class Native {
   [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string s, int rev, out IntPtr sd, IntPtr n);
   [DllImport("wtsapi32", SetLastError = true)] static extern bool WTSQueryUserToken(int s, out IntPtr t);
   [DllImport("userenv", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool DeleteProfileW(string sid, string path, string computer);
-  [DllImport("advapi32", CharSet = CharSet.Unicode)] public static extern int RegUnLoadKeyW(IntPtr key, string sub);
-  [DllImport("ntdll")] public static extern int RtlAdjustPrivilege(int privilege, bool on, bool thread, out bool was);
-  [DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern bool MoveFileExW(string from, string to, uint flags);
+  [StructLayout(LayoutKind.Sequential)] struct NTNAME { public ushort len, max; public IntPtr text; }
+  [StructLayout(LayoutKind.Sequential)] struct OBJECT { public int size; public IntPtr root, name; public uint flags; public IntPtr sd, qos; }
+  [DllImport("ntdll")] static extern int NtUnloadKey2(ref OBJECT key, uint flags);
+  [DllImport("ntdll")] static extern int RtlAdjustPrivilege(int privilege, bool on, bool thread, out bool was);
+  /// <summary>Lets go of a user's part of the registry although somebody still has it open, which RegUnLoadKey refuses.</summary>
+  public static void Unload(string sid) {
+    bool was;
+    RtlAdjustPrivilege(18, true, false, out was); // restore
+    foreach (string key in new[] { sid + "_Classes", sid }) {
+      string path = @"\Registry\User\" + key;
+      NTNAME n = new NTNAME { len = (ushort)(path.Length * 2), max = (ushort)(path.Length * 2 + 2), text = Marshal.StringToHGlobalUni(path) };
+      IntPtr at = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NTNAME)));
+      Marshal.StructureToPtr(n, at, false);
+      OBJECT o = new OBJECT { size = Marshal.SizeOf(typeof(OBJECT)), name = at, flags = 0x40 }; // names in any case
+      NtUnloadKey2(ref o, 1); // force
+      Marshal.FreeHGlobal(at); Marshal.FreeHGlobal(n.text);
+    }
+  }
   public static bool HasProfile(string sid) { using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid)) return k != null; }
   [DllImport("userenv", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr e, IntPtr t, bool inherit);
 

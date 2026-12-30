@@ -59,13 +59,7 @@ try {
 
   run(`${DIR}\\Uninstall SuiDesk.exe`, '/S'); await gone();
   pass('uninstalled while it was running');
-  // Windows itself may hold on to the folder of the service account until it restarts; then all of it has to be on its list.
-  const hostDir = 'C:\\Windows\\ServiceProfiles\\SuiDeskHost', later = lines(ps(`(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager').PendingFileRenameOperations`)).map((x) => x.replace(/^\\\?\?\\/, '').toLowerCase());
-  const held = existsSync(hostDir) ? [hostDir, ...readdirSync(hostDir, { recursive: true }).map((f) => join(hostDir, String(f)))] : [];
-  if (held.length) console.log('::notice::still held ' + esc(held.join('\n')).slice(0, 1500) + '%0Aby ' + esc(ps(`Get-CimInstance Win32_Process | ForEach-Object { $o = (Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue).User; if ($o -match 'SuiDesk') { $_.Name + ' ' + $_.CommandLine } }; Get-ChildItem Registry::HKEY_USERS | ForEach-Object Name`)).slice(0, 1200));
-  const forgotten = held.filter((f) => !later.includes(f.toLowerCase()));
-  if (forgotten.length) { t.code = 1; console.log('::error::not on the list for the next restart ' + esc(forgotten.join('\n')).slice(0, 1500)); }
-  const left = (await traces()).filter((x) => x !== `file ${DATA}` && !(held.length && x === `file ${hostDir}`));
+  const left = (await traces()).filter((x) => x !== `file ${DATA}`);
   if (left.length || services().length || shortcuts().length || sas() !== sas0) {
     for (let i = 0; i < left.length; i += 12) console.log('::error::left behind%0A' + esc(left.slice(i, i + 12).join('\n')).slice(0, 3500));
     console.log('::error::service log ' + esc(serviceLog()).slice(0, 3000));
@@ -79,7 +73,8 @@ try {
   if ((await t.state()).id !== id) throw new Error('another device code after installing again');
   pass('installed again: still signed in, same device code');
 
-  // The way people do it: through the windows, in whatever language, by pressing the first button; the question is answered with yes.
+  // The way people do it: through the windows, in whatever language; the question is answered with yes.
+  // PowerShell 7's folders in the environment keep Windows PowerShell from working there, as on computers where it is not allowed.
   spawn(`${DIR}\\Uninstall SuiDesk.exe`, [], { stdio: 'ignore' });
   let asked = '';
   await until('uninstalled through its windows', async () => {
@@ -89,7 +84,7 @@ try {
   if (!asked) throw new Error('nobody was asked about the settings');
   if (existsSync(DATA)) throw new Error('settings are still there');
   pass('uninstalled by hand together with the settings, after asking');
-  const rest = (await traces()).filter((x) => !(held.length && x === `file ${hostDir}`));
+  const rest = await traces();
   if (rest.length) throw new Error(`left behind: ${rest.join(' | ')}`);
   pass('nothing at all left behind');
 } catch (e) { await t.failed(e); }

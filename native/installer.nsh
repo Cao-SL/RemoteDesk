@@ -7,6 +7,12 @@ Var pid
     Pop $0
   ${endIf}
   !insertmacro IS_POWERSHELL_AVAILABLE
+  ; Without PowerShell the packager only asks the window to close, which puts the program into the tray, and gives up in the end.
+  ${if} $IsPowerShellAvailable != 0
+  ${andIf} ${FileExists} "$INSTDIR\resources\service\SuiDeskService.exe"
+    nsExec::Exec '"$INSTDIR\resources\service\SuiDeskService.exe" close'
+    Pop $0
+  ${endIf}
   !insertmacro _CHECK_APP_RUNNING
 !macroend
 ; The packager keeps a copy of the whole installer (100 MB) for an updater we do not use.
