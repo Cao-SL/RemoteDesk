@@ -40,6 +40,20 @@ export interface UserInfo extends Limits {
   computers: number; online: number;
 }
 
+export type AuditOp = 'add' | 'edit' | 'invite' | 'signout' | 'remove' | 'backup' | 'device' | 'claim' | 'login' | 'password' | 'totp-on' | 'totp-off' | 'setup' | 'restore';
+/** Something that was done to an account or a device. Names are kept as they were, so it can still be read after they are gone. */
+export interface AuditEntry {
+  at: number; op: AuditOp;
+  /** Account that did it, from which of its devices and address. Empty: on the server itself. */
+  who: string; device?: string; ip?: string;
+  /** Account it was done to. */
+  target?: string;
+  /** Name of the removed device, or how many were signed out. */
+  item?: string;
+  /** What was different before and after. */
+  changes?: { [K in keyof Limits]?: [Limits[K] | null, Limits[K]] };
+}
+
 /** Requests over the signaling connection. Only `login` and `claim` work before signing in. */
 export interface Ops {
   login: { in: { user: string; pass: string; code?: string; device: NewDevice }; out: { token: string; name: string } };
@@ -63,6 +77,8 @@ export interface Ops {
   users: { in: {}; out: { users: UserInfo[]; online: number; sessions: number; backup: number } };
   /** Everything needed to restore the service. Asks for the password again, as it holds everyone's password hashes. */
   backup: { in: { pass: string; code?: string }; out: { name: string; text: string } };
+  /** What was done to accounts and devices, newest first. `before`: time of the last entry already there. */
+  audit: { in: { before?: number; find?: string }; out: { list: AuditEntry[]; more: boolean } };
   addUser: { in: { name: string } & Limits; out: { id: string; invite: string } };
   editUser: { in: { id: string } & Limits; out: {} };
   /** New invitation for an existing account; signed-in devices stay signed in. */

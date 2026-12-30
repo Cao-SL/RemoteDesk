@@ -1,11 +1,12 @@
 import './guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Accounts, createSetup } from '../../src/server/accounts.ts';
 import type { Limits } from '../../src/shared/account.ts';
+import { Audit } from '../../src/server/audit.ts';
 import { DeviceStore } from '../../src/server/devices.ts';
 import { Hub } from '../../src/server/hub.ts';
 import { createKeyPair, identityFrom } from '../../src/shared/identity.ts';
@@ -16,8 +17,8 @@ const LIM: Limits = { label: '', expires: 0, maxDevices: 0, quota: 0, disabled: 
 const PASS = 'goodpass12';
 let dirs = 0;
 async function world() {
-  const dir = mkdtempSync(join(tmpdir(), `suidesk-hub${dirs++}-`)), accounts = new Accounts(join(dir, 'accounts.json')), stopped: string[] = [];
-  const hub = new Hub({ accounts, devices: new DeviceStore(join(dir, 'devices.json')), log: () => {}, stopRelay: (id) => { stopped.push(id); }, iceServers: (h, sid, acc) => [{ urls: [`stun:${h}`], username: `${sid}|${acc}` }] });
+  const dir = mkdtempSync(join(tmpdir(), `suidesk-hub${dirs++}-`)), accounts = new Accounts(join(dir, 'accounts.json')), audit = new Audit(dir), stopped: string[] = [];
+  const hub = new Hub({ accounts, audit, devices: new DeviceStore(join(dir, 'devices.json')), log: () => {}, stopRelay: (id) => { stopped.push(id); }, iceServers: (h, sid, acc) => [{ urls: [`stun:${h}`], username: `${sid}|${acc}` }] });
   const user = async (name: string, l: Partial<Limits> = {}) => { const u = accounts.add(name, { ...LIM, ...l }); await accounts.claim(accounts.invite(u), PASS, { name: 'first', os: 'x', kind: 'web' }); return u; };
   return { dir, hub, accounts, stopped, user };
 }
@@ -175,4 +176,29 @@ test('a computer that is off can be woken by another one of the same account, an
   assert.ok(!other.c.got.some((m: any) => m.t === 'wake'));
   b.c.close();
   assert.equal((await find()).wake, false);
+});
+
+test('what the administrator does is recorded, without secrets, and only the administrator can read it', async () => {
+  const w = await world(), setup = createSetup(w.dir), c0 = client(w.hub), { token } = await c0.call('claim', { invite: setup, pass: PASS, device: { name: 'Admin PC', os: 'win32', kind: 'web' } });
+  const { c: admin } = await signedIn(w, 'admin', 'web', token), read = async () => (await admin.call('audit')).list as any[];
+  const { id, invite } = await admin.call('addUser', { name: 'carol', ...LIM, label: 'Shop', maxDevices: 3 });
+  const second = (await admin.call('invite', { id })).invite;
+  await client(w.hub).call('claim', { invite: second, pass: PASS, device: { name: 'Phone', os: 'iPhone', kind: 'web' } });
+  const { c: carol } = await signedIn(w, 'carol'), old = (await carol.call('devices')).find((d: any) => !d.self);
+  await carol.call('removeDevice', { id: old.id });
+  assert.equal(await carol.call('audit'), 'forbidden');
+  await admin.call('editUser', { id, ...LIM, label: 'Shop', maxDevices: 3 }); // nothing changed, nothing to record
+  assert.equal(await admin.call('editUser', { id, ...LIM, maxDevices: -1 }), 'invalid');
+  await admin.call('editUser', { id, ...LIM, label: 'Shop', maxDevices: 5, disabled: true });
+  await admin.call('signOutUser', { id }); await admin.call('removeUser', { id }); assert.equal(await admin.call('removeUser', { id }), 'invalid');
+  const l = await read();
+  assert.deepEqual(l.map((e) => [e.op, e.who, e.target, e.item]).reverse(), [
+    ['claim', 'admin', undefined, undefined], ['add', 'admin', 'carol', undefined], ['invite', 'admin', 'carol', undefined], ['claim', 'carol', undefined, undefined], ['device', 'carol', undefined, 'Phone'],
+    ['edit', 'admin', 'carol', undefined], ['signout', 'admin', 'carol', '1'], ['remove', 'admin', 'carol', undefined],
+  ]);
+  assert.deepEqual(l.find((e) => e.op === 'edit').changes, { maxDevices: [3, 5], disabled: [false, true] }); assert.deepEqual(l.find((e) => e.op === 'add').changes, { label: [null, 'Shop'], expires: [null, 0], maxDevices: [null, 3], quota: [null, 0] });
+  assert.equal(l[0].device, 'Admin PC'); assert.equal(l[0].ip, admin.ip);
+  const raw = readFileSync(join(w.dir, Audit.FILE), 'utf8'); for (const s of [PASS, token, token.split('.')[1], setup, invite, second]) assert.ok(!raw.includes(s));
+  assert.equal(await client(w.hub).call('audit'), 'forbidden');
+  await login(w, 'admin', 'web'); assert.equal((await read())[0].op, 'login');
 });

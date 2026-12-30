@@ -7,6 +7,7 @@ import { SignalError } from '../core/signaling.ts';
 import type { Account } from './account.tsx';
 import { bytes, Code, copy, day, Modal, toast, Toggle, when } from './common.tsx';
 import { Icon } from './icons.tsx';
+import { Records } from './records.tsx';
 
 const GB = 2 ** 30;
 const isoDay = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -97,7 +98,7 @@ function Backup({ acc, close }: { acc: Account; close: () => void }) {
 }
 
 export function Admin({ acc, back }: { acc: Account; back: () => void }) {
-  const [data, setData] = useState<{ users: UserInfo[]; online: number; sessions: number; backup: number } | null>(null), [save, setSave] = useState(false), [err, setErr] = useState(''), [find, setFind] = useState('');
+  const [data, setData] = useState<{ users: UserInfo[]; online: number; sessions: number; backup: number } | null>(null), [save, setSave] = useState(false), [log, setLog] = useState(false), [err, setErr] = useState(''), [find, setFind] = useState('');
   const [edit, setEdit] = useState<UserInfo | 'new' | null>(null), [invite, setInvite] = useState<{ name: string; token: string } | null>(null);
   const load = () => acc.call('users', {}).then((d) => { setData(d); setErr(''); }, (e) => setErr(errText(e)));
   useEffect(() => { if (acc.state !== 'ready') return; void load(); const t = setInterval(() => { if (!document.hidden) void load(); }, 15_000); return () => clearInterval(t); }, [acc.state]);
@@ -107,12 +108,13 @@ export function Admin({ acc, back }: { acc: Account; back: () => void }) {
     if (u.active && !confirm(`为 ${u.name} 生成重设密码的链接？原密码在对方设置新密码前仍然有效。`)) return;
     try { setInvite({ name: u.name, token: (await acc.call('invite', { id: u.id })).invite }); } catch (e) { toast(errText(e)); }
   };
+  if (log) return <Records acc={acc} back={() => setLog(false)} />;
   return (
     <div class="admin">
       <header class="brand"><button class="quiet" onClick={back} aria-label="返回"><Icon n="back" /></button><b>账号管理</b><span class="grow" /><button class="primary" onClick={() => setEdit('new')}>新建账号</button></header>
       {err && <p class="error card">{err}</p>}
       {data && <p class="totals"><span>账号 <b>{data.users.length}</b></span><span>在线电脑 <b>{data.online}</b></span><span>正在连接 <b>{data.sessions}</b></span><span>本月中转 <b>{bytes(data.users.reduce((n, u) => n + u.used, 0))}</b></span></p>}
-      {data && <p class="totals"><span>最近备份 <b>{data.backup ? when(data.backup) : '还没有'}</b></span><button class="quiet" onClick={() => setSave(true)}>下载备份</button></p>}
+      {data && <p class="totals"><span>最近备份 <b>{data.backup ? when(data.backup) : '还没有'}</b></span><button class="quiet" onClick={() => setSave(true)}>下载备份</button><button class="quiet" onClick={() => setLog(true)}>操作记录</button></p>}
       {save && <Backup acc={acc} close={() => setSave(false)} />}
       {data && data.users.length > 8 && <input class="field" type="search" placeholder="搜索用户名或备注" aria-label="搜索账号" value={find} onInput={(e) => setFind(e.currentTarget.value)} />}
       {users && <section class="card table"><table class="users">

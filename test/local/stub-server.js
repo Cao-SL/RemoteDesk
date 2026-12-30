@@ -13,7 +13,13 @@
     u('u0', 'admin', '管理员', { admin: true, quota: 0, maxDevices: 0, used: 3.2 * GB }), u('u1', 'mingda', '明达贸易', { used: 41.7 * GB, computers: 4, online: 3, expires: now + 200 * 24 * H }),
     u('u2', 'dr.chen', '陈医生诊所', { quota: 20 * GB, used: 20 * GB }), u('u3', 'studio-9', '九号工作室', { disabled: true, online: 0 }), u('u4', 'laowang', '', { active: false, computers: 0, online: 0, seen: 0 }),
   ];
+  const web = { who: 'admin', device: 'Windows 浏览器', ip: '203.0.113.9' }, log = [
+    { at: now - 0.2 * H, op: 'edit', ...web, target: 'studio-9', changes: { disabled: [false, true] } }, { at: now - 1 * H, op: 'edit', ...web, target: 'mingda', changes: { quota: [50 * GB, 100 * GB], expires: [0, now + 200 * 24 * H], maxDevices: [3, 5] } },
+    { at: now - 2 * H, op: 'device', who: 'dr.chen', device: 'iPhone', ip: '198.51.100.20', item: '诊所前台' }, { at: now - 3 * H, op: 'add', ...web, target: 'laowang', changes: { label: [null, ''], expires: [null, 0], maxDevices: [null, 5], quota: [null, 100 * GB] } },
+    { at: now - 4 * H, op: 'signout', ...web, target: 'mingda', item: '3' }, { at: now - 5 * H, op: 'login', ...web }, { at: now - 6 * H, op: 'setup', who: '' },
+  ];
   const ops = {
+    audit: (a) => { const l = log.filter((e) => e.at < (a.before ?? Infinity) && JSON.stringify(e).includes(a.find || '')); return { list: a.before ? l : l.slice(0, 5), more: !a.before && l.length > 5 }; },
     login: (a) => (a.pass === 'twostep12' && !a.code ? 'code' : a.pass === 'twostep12' && a.code !== '123456' ? 'bad-code' : a.pass === 'goodpass12' || a.pass === 'twostep12' ? { token: 'd0.stub-token', name: a.user } : 'bad-login'),
     claim: (a) => (a.invite.startsWith('used') ? 'invite' : { token: 'd0.stub-token', name: 'laowang', admin: false }),
     devices: () => devices.map((d) => (window.desk ? d : { ...d, self: d.id === 'd3' })), users: () => ({ users, online: 4, sessions: 1, backup: now - 5 * H }), addUser: () => ({ id: 'u9', invite: 'N'.repeat(32) }), invite: () => ({ invite: 'M'.repeat(32) }),

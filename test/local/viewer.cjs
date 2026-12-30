@@ -100,11 +100,17 @@ app.whenReady().then(async () => {
   await J(w, 'document.querySelector("[aria-label=账号和设置]").click()'); await sleep(300); await shot(w, 'phone-account'); check('no overflow on the account page', await fits(w)); await click(w, '完成');
   await J(w, '[...document.querySelectorAll("button.item")].find(b=>!b.disabled).click()'); await sleep(500); check('own computer still asks for its password', (await text(w)).includes('输入密码')); await shot(w, 'phone-password'); await click(w, '返回');
   await fill(w, {}); check('offline computers cannot be opened', await J(w, '[...document.querySelectorAll("button.item")].filter(b=>b.disabled).length===1'));
-  await click(w, '账号管理'); await sleep(300); await shot(w, 'phone-admin'); check('no overflow on the phone admin page', await fits(w)); w.destroy();
+  await click(w, '账号管理'); await sleep(300); await shot(w, 'phone-admin'); check('no overflow on the phone admin page', await fits(w));
+  await click(w, '操作记录'); await sleep(300); await shot(w, 'phone-records'); check('no overflow on the phone record page', await fits(w) && /停用账号/.test(await text(w))); w.destroy();
   // ---------- account, desktop browser ----------
   w = await mk(1280, 800, ''); check('stays signed in', /我的电脑/.test(await text(w)));
   await click(w, '账号管理'); await sleep(300); await shot(w, 'admin'); check('admin list', /明达贸易[\s\S]*已停用[\s\S]*未设密码/.test(await text(w)) && await fits(w));
   check('last backup is shown', /最近备份/.test(await text(w))); await click(w, '下载备份'); await sleep(300); await shot(w, 'admin-backup'); await click(w, '取消');
+  await click(w, '操作记录'); await sleep(300); await shot(w, 'admin-records'); let rec = await text(w);
+  check('records say what was done, to whom, by whom', /停用账号\s+studio-9/.test(rec) && /电脑数 3 → 5/.test(rec) && /每月中转 50\.00 GB → 100\.00 GB/.test(rec) && /有效期 长期 → /.test(rec) && /移除设备\s+dr\.chen\s+诊所前台/.test(rec) && /203\.0\.113\.9/.test(rec) && await fits(w), rec.slice(0, 300));
+  await click(w, '更早的记录'); rec = await text(w); check('older records can be loaded', /服务器上直接操作/.test(rec) && /停用账号/.test(rec) && !/更早的记录/.test(rec));
+  await J(w, `(()=>{const i=document.querySelector('[aria-label=搜索操作记录]'); i.value='dr.chen'; i.dispatchEvent(new Event('input',{bubbles:true}));})()`); await sleep(600); check('records can be searched', !/studio-9/.test(await text(w)) && /诊所前台/.test(await text(w)));
+  await J(w, 'document.querySelector("[aria-label=返回账号管理]").click()'); await sleep(300);
   await click(w, '新建账号'); await fill(w, { name: '王 五' }); await click(w, '创建'); check('bad user name is explained', /用户名为 2 到 40/.test(await text(w)));
   await fill(w, { name: 'WangWu', label: '王五', until: '2027-06-30' }); await shot(w, 'admin-new'); await click(w, '创建'); await sleep(300);
   const sent = await J(w, 'CALLS.find(c=>c[0]==="addUser")[1]'); check('new account limits', sent.maxDevices === 5 && sent.quota === 100 * 2 ** 30 && new Date(sent.expires).getDate() === 30 && sent.disabled === false, JSON.stringify(sent));

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { Audit } from './audit.ts';
 
 const FILES = ['accounts.json', 'devices.json', 'turn-secret'];
 const NAME = /^suidesk-\d{4}-\d\d-\d\d(-\d{6})?\.json$/;
@@ -14,7 +15,7 @@ export class Backups {
   text(now = Date.now()): string {
     this.#flush();
     const files: Record<string, string> = {};
-    for (const f of FILES) if (existsSync(join(this.#data, f))) files[f] = readFileSync(join(this.#data, f), 'utf8');
+    for (const f of [...FILES, Audit.FILE]) if (existsSync(join(this.#data, f))) files[f] = readFileSync(join(this.#data, f), 'utf8');
     return JSON.stringify({ suidesk: 1, at: now, files } satisfies Snapshot);
   }
   list(): string[] { return existsSync(this.#dir) ? readdirSync(this.#dir).filter((f) => NAME.test(f)).sort() : []; }
@@ -46,7 +47,8 @@ export class Backups {
     if (!file || !existsSync(file)) throw new Error('没有找到备份文件');
     const s = parse(readFileSync(file, 'utf8'));
     if (FILES.some((f) => existsSync(join(this.#data, f)))) this.save(Date.now(), true);
-    for (const f of FILES) if (typeof s.files[f] === 'string') { writeFileSync(join(this.#data, f + '.tmp'), s.files[f], { mode: 0o600 }); renameSync(join(this.#data, f + '.tmp'), join(this.#data, f)); }
+    // The record of what was done goes on; the older copy is only of use when there is none.
+    for (const f of existsSync(join(this.#data, Audit.FILE)) ? FILES : [...FILES, Audit.FILE]) if (typeof s.files[f] === 'string') { writeFileSync(join(this.#data, f + '.tmp'), s.files[f], { mode: 0o600 }); renameSync(join(this.#data, f + '.tmp'), join(this.#data, f)); }
     return file;
   }
 }

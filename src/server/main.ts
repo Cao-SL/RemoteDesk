@@ -3,7 +3,7 @@ import https from 'node:https';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
-import { extname, join, relative, resolve } from 'node:path';
+import { basename, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isIPv4 } from 'node:net';
 import { generate } from 'selfsigned';
@@ -13,6 +13,7 @@ import { MAX_WS_MESSAGE } from '../shared/protocol.ts';
 import type { IceServer } from '../shared/protocol.ts';
 import { UPDATE_FILE } from '../shared/update.ts';
 import { Accounts, createSetup } from './accounts.ts';
+import { Audit } from './audit.ts';
 import { Backups } from './backup.ts';
 import { DeviceStore } from './devices.ts';
 import { Hub } from './hub.ts';
@@ -33,12 +34,17 @@ const log = (m: string) => console.log(`${new Date().toISOString()} ${m}`);
 const dataDir = resolve(env.DATA_DIR ?? 'data');
 mkdirSync(dataDir, { recursive: true });
 
+const audit = new Audit(dataDir);
+/** For what is done on the server itself: whoever can do that needs no account, but the administrator should see it. */
+const record = (op: 'setup' | 'restore', item?: string) => { try { audit.add({ op, who: '', item }, true); } catch (e) { console.error(`操作记录没有写入: ${(e as Error).message}`); } };
+
 const plainHttp = env.TLS === 'off', port = int('PORT', 8443);
 
 if (process.argv.includes('--setup-link')) {
   // Behind a proxy (TLS=off) the public address is plain https; override with PUBLIC_URL when it is not.
   const base = env.PUBLIC_URL?.replace(/\/+$/, '') || (plainHttp && env.PUBLIC_HOST ? `https://${env.PUBLIC_HOST}` : `https://${env.PUBLIC_HOST || 'localhost'}:${port}`);
   console.log(`管理员密码设置链接（24 小时内有效，只能用一次，请勿转发）：\n${base}/#join=${createSetup(dataDir)}.admin`);
+  record('setup');
   process.exit(0);
 }
 
@@ -46,7 +52,9 @@ const backupDir = resolve(env.BACKUP_DIR || join(dataDir, 'backups'));
 const restore = process.argv.indexOf('--restore');
 if (restore > 0) {
   // Only while the service is stopped: a running one would write its own data over it.
-  console.log(`已从备份恢复: ${new Backups(dataDir, backupDir, () => {}).restore(process.argv[restore + 1] ?? 'latest')}\n恢复前的数据也已另存在 ${backupDir}`);
+  const from = new Backups(dataDir, backupDir, () => {}).restore(process.argv[restore + 1] ?? 'latest');
+  record('restore', basename(from));
+  console.log(`已从备份恢复: ${from}\n恢复前的数据也已另存在 ${backupDir}`);
   process.exit(0);
 }
 
@@ -194,7 +202,7 @@ const accounts = new Accounts(join(dataDir, 'accounts.json'));
 const backups = new Backups(dataDir, backupDir, () => { devices.flush(); accounts.flush(); });
 backups.start(log);
 let turn: TurnServer | undefined;
-const hub = new Hub({ accounts, devices, backups, iceServers, stopRelay: (id) => turn?.stopAccount(id), log });
+const hub = new Hub({ accounts, devices, backups, audit, iceServers, stopRelay: (id) => turn?.stopAccount(id), log });
 
 const tlsOpts = plainHttp ? null : await tlsFiles();
 const server = tlsOpts ? https.createServer({ ...tlsOpts, minVersion: 'TLSv1.2' }, onRequest) : http.createServer(onRequest);

@@ -108,6 +108,10 @@ try {
   await admin.locator('tr', { hasText: 'alice' }).getByRole('button', { name: '编辑', exact: true }).click();
   await admin.getByRole('button', { name: '删除账号' }).click();
   await until('account gone', async () => !(await admin.locator('tr', { hasText: 'alice' }).count()));
+  await admin.getByRole('button', { name: '操作记录' }).click();
+  const done = await until('records', async () => { const t = (await admin.innerText('.records')).replace(/\s+/g, ' '); return t.includes('删除账号') ? t : null; });
+  for (const w of ['删除账号 alice', '停用账号 alice', '新建账号 alice', '移除设备 alice', '生成管理员设置链接', '通过链接设置密码', '服务器上直接操作']) if (!done.includes(w)) throw new Error(`records lack “${w}”: ${done.slice(0, 1200)}`);
+  pass('everything the administrator did is on record');
   console.log('ALL PASSED');
 } catch (e) { console.error('FAIL', e); if (process.env.GITHUB_ACTIONS) console.log('::error::FAIL ' + String((e as Error).stack).replace(/%/g, '%25').replace(/\n/g, '%0A').slice(0, 1500)); code = 1; }
 await browser.close(); await host.close().catch(() => {}); server.kill();

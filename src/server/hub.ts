@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { MAX_WS_MESSAGE, PROTOCOL } from '../shared/protocol.ts';
 import type { ClientMsg, IceServer, ServerError, ServerMsg } from '../shared/protocol.ts';
-import type { DeviceInfo, Limits, NewDevice, Op, Ops, UserInfo } from '../shared/account.ts';
+import type { AuditEntry, DeviceInfo, Limits, NewDevice, Op, Ops, UserInfo } from '../shared/account.ts';
 import { lv } from '../shared/bytes.ts';
 import { verifySig } from '../shared/identity.ts';
 import { OpError } from './accounts.ts';
 import type { Accounts, Device, User } from './accounts.ts';
+import type { Audit } from './audit.ts';
 import type { DeviceStore } from './devices.ts';
 import { ipBucket, RateLimiter } from './limits.ts';
 
@@ -34,8 +35,14 @@ export interface HubOptions {
   stopRelay(account: string): void;
   /** Daily copies of the data, for the administrator. */
   backups?: { last(): number; text(): string };
+  /** Lasting record of what was done to accounts and devices. */
+  audit?: Audit;
   log(msg: string): void;
 }
+
+const LIMITS = ['label', 'expires', 'maxDevices', 'quota', 'disabled'] as const;
+const limitsOf = (u: Limits): Limits => ({ label: u.label, expires: u.expires, maxDevices: u.maxDevices, quota: u.quota, disabled: u.disabled });
+const changes = (from: Limits | null, to: Limits): AuditEntry['changes'] => Object.fromEntries(LIMITS.filter((k) => (from ? from[k] !== to[k] : k !== 'disabled' || to[k])).map((k) => [k, [from ? from[k] : null, to[k]]]));
 
 /**
  * Pairs viewers with hosts of the same account and forwards opaque end-to-end encrypted messages between them.
@@ -229,6 +236,12 @@ export class Hub {
 
   // ---------- account requests ----------
 
+  /** Called after the fact. If the disk is full the change stands all the same, but the server's own log says so. */
+  #record(c: Client, by: User, op: AuditEntry['op'], more: Partial<AuditEntry> = {}, device = this.#a.device(c.device ?? '')?.name): void {
+    try { this.#o.audit?.add({ op, who: by.name, device, ip: c.ip, ...more }, by.admin); }
+    catch (e) { this.#o.log(`操作记录没有写入 (${op}，${by.name}): ${(e as Error).message}`); }
+  }
+
   async #call(c: Client, m: { n: number; op: Op; a: unknown }): Promise<void> {
     if (!Number.isSafeInteger(m.n) || typeof m.op !== 'string') { c.sock.close(); return; }
     const refuse = (code: ServerError, retryAfter?: number) => this.#send(c, { t: 'refused', n: m.n, code, retryAfter });
@@ -249,11 +262,13 @@ export class Hub {
       if (op === 'claim') {
         const r = await A.claim(a.invite, a.pass, d);
         this.#o.log(`账号 ${r.user.name} 通过链接设置了密码 (${c.ip})`);
+        this.#record(c, r.user, 'claim', {}, A.auth(r.token)?.device.name);
         return { token: r.token, name: r.user.name, admin: r.user.admin };
       }
       if (!this.#loginByName.take(String(a.user).toLowerCase().slice(0, 60))) throw new OpError('rate-limited', 60);
       const r = await A.login(a.user, a.pass, d, a.code);
       this.#o.log(`账号 ${r.user.name} 登录 (${c.ip})`);
+      if (r.user.admin) this.#record(c, r.user, 'login', {}, A.auth(r.token)?.device.name);
       this.#changed(r.user.id);
       return { token: r.token, name: r.user.name };
     }
@@ -265,13 +280,14 @@ export class Hub {
       case 'password': {
         if (!this.#loginByIp.take(ipBucket(c.ip))) throw new OpError('rate-limited', 60);
         await A.setPassword(user, a.old, a.pass);
+        if (user.admin) this.#record(c, user, 'password');
         if (a.others === true) for (const d of A.devices(user.id)) if (d.id !== device.id) this.#drop(d.id);
         return {};
       }
       case 'totp': case 'totpOff': case 'totpOn': {
         if (!this.#loginByIp.take(ipBucket(c.ip)) || !this.#loginByName.take(user.name)) throw new OpError('rate-limited', 60);
-        if (op === 'totpOn') { A.totpConfirm(user, a.code); this.#o.log(`账号 ${user.name} 开启了两步验证`); return {}; }
-        if (op === 'totpOff') { await A.totpEnd(user, a.pass, a.code); this.#o.log(`账号 ${user.name} 关闭了两步验证`); return {}; }
+        if (op === 'totpOn') { A.totpConfirm(user, a.code); this.#o.log(`账号 ${user.name} 开启了两步验证`); if (user.admin) this.#record(c, user, 'totp-on'); return {}; }
+        if (op === 'totpOff') { await A.totpEnd(user, a.pass, a.code); this.#o.log(`账号 ${user.name} 关闭了两步验证`); if (user.admin) this.#record(c, user, 'totp-off'); return {}; }
         const secret = await A.totpBegin(user, a.pass);
         return { secret, uri: `otpauth://totp/${encodeURIComponent(`SuiDesk:${user.name}`)}?secret=${secret}&issuer=SuiDesk` };
       }
@@ -279,6 +295,7 @@ export class Hub {
       case 'removeDevice': {
         const d = A.device(String(a.id));
         if (!d || d.user !== user.id) throw new OpError('invalid');
+        this.#record(c, user, 'device', { item: d.name });
         this.#drop(d.id);
         return {};
       }
@@ -306,33 +323,44 @@ export class Hub {
     const target = (): User => { const u = A.user(String(a.id)); if (!u) throw new OpError('invalid'); return u; };
     switch (op) {
       case 'users': return { users: A.users().map((u) => this.#info(u)), online: this.#hosts.size, sessions: [...this.#sessions.values()].filter((s) => s.granted).length, backup: this.#o.backups?.last() ?? 0 };
+      case 'audit': return this.#o.audit?.list(a.before, a.find) ?? { list: [], more: false };
       case 'backup': {
         if (!this.#o.backups) throw new OpError('unavailable');
         if (!this.#loginByIp.take(ipBucket(c.ip)) || !this.#loginByName.take(user.name)) throw new OpError('rate-limited', 60);
         await A.prove(user, a.pass, a.code);
         this.#o.log(`管理员下载了数据备份 (${c.ip})`);
+        this.#record(c, user, 'backup');
         return { name: `suidesk-${new Date().toISOString().slice(0, 10)}.json`, text: this.#o.backups.text() };
       }
       case 'addUser': {
         const u = A.add(a.name, a as Limits);
         this.#o.log(`管理员新建账号 ${u.name}`);
+        this.#record(c, user, 'add', { target: u.name, changes: changes(null, limitsOf(u)) });
         return { id: u.id, invite: A.invite(u) };
       }
       case 'editUser': {
-        const u = target();
+        const u = target(), was = limitsOf(u);
         A.edit(u, a as Limits);
+        const diff = changes(was, limitsOf(u))!;
+        if (Object.keys(diff).length) this.#record(c, user, 'edit', { target: u.name, changes: diff });
         if (A.blocked(u)) this.#shut(u); else if (A.overQuota(u)) this.#o.stopRelay(u.id);
         this.#o.log(`管理员修改账号 ${u.name}${u.disabled ? '（已停用）' : ''}`);
         return {};
       }
-      case 'invite': return { invite: A.invite(target()) };
-      case 'signOutUser': { const u = target(); for (const d of A.devices(u.id)) if (d.id !== device.id) this.#drop(d.id); return {}; }
+      case 'invite': { const u = target(), invite = A.invite(u); this.#record(c, user, 'invite', { target: u.name }); return { invite }; }
+      case 'signOutUser': {
+        const u = target(), l = A.devices(u.id).filter((d) => d.id !== device.id);
+        for (const d of l) this.#drop(d.id);
+        this.#record(c, user, 'signout', { target: u.name, item: String(l.length) });
+        return {};
+      }
       case 'removeUser': {
         const u = target();
         A.remove(u);
         this.#kick((x) => x.user === u.id, 'login');
         this.#o.stopRelay(u.id);
         this.#o.log(`管理员删除账号 ${u.name}`);
+        this.#record(c, user, 'remove', { target: u.name });
         return {};
       }
     }

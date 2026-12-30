@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Accounts, OpError } from '../src/server/accounts.ts';
+import { Audit } from '../src/server/audit.ts';
 import { Backups } from '../src/server/backup.ts';
 import { base32, check, codeAt } from '../src/server/totp.ts';
 
@@ -61,4 +62,29 @@ test('backup, retention and restore', () => {
   assert.ok(b.list().some((f) => readFileSync(join(at, f), 'utf8').includes('[2]')), 'replaced data was kept');
   rmSync(acc); writeFileSync(join(dir, 'bad.json'), '{"suidesk":1,"files":{}}');
   assert.throws(() => b.restore(join(dir, 'bad.json'))); assert.ok(!existsSync(acc));
+});
+
+test('the record of what was done only grows, and survives restarts, crashes and restoring', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'suidesk-audit-')), file = join(dir, Audit.FILE), clock = { t: 1000 }, mk = () => new Audit(dir, () => clock.t);
+  let a = mk();
+  assert.deepEqual(a.list(undefined, ''), { list: [], more: false });
+  for (let i = 0; i < 120; i++) a.add({ op: 'edit', who: 'admin', ip: '203.0.113.9', target: `u${i}` }, true); // all within the same millisecond
+  a = mk(); clock.t = 500; a.add({ op: 'remove', who: 'admin', target: 'last' }, true); // the clock was set back
+  const one = a.list(undefined, ''), two = a.list(one.list.at(-1)!.at, ''), three = a.list(two.list.at(-1)!.at, '');
+  assert.equal(one.list[0].target, 'last'); assert.deepEqual([one.list.length, one.more, two.list.length, two.more, three.list.length, three.more], [50, true, 50, true, 21, false]);
+  assert.equal(new Set([...one.list, ...two.list, ...three.list].map((e) => e.target)).size, 121, 'no entry twice, none missing');
+  assert.deepEqual(a.list(undefined, ' U77 ').list.map((e) => e.target), ['u77']); assert.equal(a.list('x', {}).list.length, 0); assert.ok(!('a' in one.list[0]));
+  writeFileSync(file, readFileSync(file, 'utf8') + '{"at":99999,"op":"ed\n'); assert.equal(mk().list(undefined, '').list[0].target, 'last');
+
+  writeFileSync(join(dir, 'accounts.json'), '{"users":[],"devices":[]}');
+  const b = new Backups(dir, join(dir, 'backups'), () => {}); b.save();
+  a.add({ op: 'add', who: 'admin', target: 'after the backup' }, true);
+  b.restore('latest'); assert.equal(mk().list(undefined, 'after').list.length, 1, 'restoring does not wipe what came later');
+  const saved = join(dir, 'backups', b.list()[0]); rmSync(file); b.restore(saved); assert.equal(mk().list(undefined, 'last').list.length, 1, 'but brings it back when it is gone');
+});
+test('a customer cannot push the administrator out of the record', () => {
+  const a = new Audit(mkdtempSync(join(tmpdir(), 'suidesk-audit-')), Date.now, 20_000, 100);
+  a.add({ op: 'remove', who: 'admin', target: 'gone' }, true);
+  for (let i = 0; i < 1500; i++) a.add({ op: 'device', who: 'bob', item: `pc ${i}` }, false);
+  assert.equal(a.list(undefined, 'gone').list.length, 1); assert.equal(a.list(undefined, '').list[0].item, 'pc 1499');
 });
