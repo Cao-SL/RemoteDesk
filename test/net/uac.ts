@@ -17,10 +17,10 @@ const box = () => t.user.evaluate(() => {
   for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) > 200) { cols[i]++; rows[y]++; } }
   const range = (a: Uint32Array, n: number) => { const l = [...a].map((k, i) => (k > n ? i : -1)).filter((i) => i >= 0); return [l[0] ?? -1, l.at(-1) ?? -1]; };
   const [l, r] = range(cols, 40), [u, b] = range(rows, 80);
-  // The two buttons: the lowest line of the dialog with two long pieces that are not bright. The letters on them are.
+  // The two buttons, close together: the lowest line of the dialog with two long pieces that are not bright.
   for (let y = b - 8; y > b - (b - u) * 0.35; y--) {
     const runs: number[][] = [];
-    for (let i = l + 12; i < r - 12; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) > 200) continue; const e = runs.at(-1); if (e && i - e[1] < 8) e[1] = i; else runs.push([i, i]); }
+    for (let i = l + 12; i < r - 12; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) > 200) continue; const e = runs.at(-1); if (e && i - e[1] < 3) e[1] = i; else runs.push([i, i]); }
     const long = runs.filter(([p, q]) => q - p > 50);
     if (long.length === 2) return { W, H, l, r, u, b, yes: { x: (long[0][0] + long[0][1]) / 2, y: y - 8 }, runs: long };
   }

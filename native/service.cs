@@ -95,13 +95,38 @@ static class Setup {
   public static void Stop() { StopOne(Program.Name); StopOne(Program.HostName); }
   public static void Uninstall() {
     Stop();
+    string host = null;
+    try { host = new NTAccount(Program.HostAccount).Translate(typeof(SecurityIdentifier)).Value; } catch { }
     Sc("delete " + Program.HostName); Sc("delete " + Program.Name);
     using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)) {
       if (Program.Read("OurSas") != null) using (RegistryKey p = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", true)) p.DeleteValue("SoftwareSASGeneration", false);
       hklm.DeleteSubKeyTree(Program.Key, false);
     }
     try { Directory.Delete(Updater.Dir, true); } catch { }
+    // Windows made a user folder for the stand-in's account the first time it ran. It stays in use for a moment after the end.
+    if (host != null) for (int i = 0; i < 20 && Native.HasProfile(host) && !Native.DeleteProfileW(host, null, null); i++) Thread.Sleep(500);
+    foreach (string left in new[] { // the account's picture, and the installer's copy of itself from when an update ran as SYSTEM
+      Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\User Account Pictures\NT SERVICE+" + Program.HostName + ".dat"),
+      Path.Combine(Environment.SystemDirectory, @"config\systemprofile\AppData\Local\suidesk-updater"),
+    }) try { if (Directory.Exists(left)) Directory.Delete(left, true); else File.Delete(left); } catch { }
+    try { ForgetStart(); } catch { }
+    using (Process p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"), "advfirewall firewall delete rule name=all program=\"" + Program.App + "\"") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(15000);
     try { EventLog.DeleteEventSource(Program.Name); } catch { }
+  }
+  /// <summary>"Start with Windows", which every user switches on for themselves. Only those signed in can be reached.</summary>
+  static void ForgetStart() {
+    const string at = @"\Software\Microsoft\Windows\CurrentVersion\";
+    foreach (string user in Registry.Users.GetSubKeyNames()) try {
+      using (RegistryKey run = Registry.Users.OpenSubKey(user + at + "Run", true)) {
+        if (run == null) continue;
+        foreach (string n in run.GetValueNames()) {
+          string v = run.GetValue(n) as string;
+          if (v == null || v.IndexOf(Program.App, StringComparison.OrdinalIgnoreCase) < 0) continue;
+          run.DeleteValue(n, false);
+          using (RegistryKey ok = Registry.Users.OpenSubKey(user + at + @"Explorer\StartupApproved\Run", true)) if (ok != null) ok.DeleteValue(n, false);
+        }
+      }
+    } catch (System.Security.SecurityException) { } catch (UnauthorizedAccessException) { }
   }
   /// <summary>Whose settings are used while nobody is signed in. Needs an administrator, so a program running as a normal user cannot switch it on by itself.</summary>
   public static void Enable(string sid) {
@@ -586,6 +611,8 @@ static class Native {
   [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessAsUserW(IntPtr t, string app, StringBuilder cmd, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCINFO pi);
   [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string s, int rev, out IntPtr sd, IntPtr n);
   [DllImport("wtsapi32", SetLastError = true)] static extern bool WTSQueryUserToken(int s, out IntPtr t);
+  [DllImport("userenv", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool DeleteProfileW(string sid, string path, string computer);
+  public static bool HasProfile(string sid) { using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid)) return k != null; }
   [DllImport("userenv", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr e, IntPtr t, bool inherit);
 
   public static NamedPipeServerStream Pipe(string name, string sddl, int max, bool first) {

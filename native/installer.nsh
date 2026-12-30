@@ -9,7 +9,14 @@ Var pid
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro _CHECK_APP_RUNNING
 !macroend
+; The packager keeps a copy of the whole installer (100 MB) for an updater we do not use.
+!macro dropInstallerCopy
+  SetShellVarContext current
+  RMDir /r "$LOCALAPPDATA\suidesk-updater"
+  SetShellVarContext all
+!macroend
 !macro customInstall
+  !insertmacro dropInstallerCopy
   nsExec::Exec '"$INSTDIR\resources\service\SuiDeskService.exe" install'
   Pop $0
   ${if} $0 != 0
@@ -20,5 +27,14 @@ Var pid
   ${ifNot} ${isUpdated}
     nsExec::Exec '"$INSTDIR\resources\service\SuiDeskService.exe" uninstall'
     Pop $0
+    !insertmacro dropInstallerCopy
+    ; Holds a login, so whoever hands the computer on should know. Kept when nobody is asked.
+    SetShellVarContext current
+    ${if} ${FileExists} "$APPDATA\SuiDesk\config.json"
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "是否同时删除这台电脑上的随控设置、登录信息和连接记录？$\r$\n$\r$\n选“否”会保留，重新安装后不用再次登录。" /SD IDNO IDNO keepData
+      RMDir /r "$APPDATA\SuiDesk"
+      keepData:
+    ${endIf}
+    SetShellVarContext all
   ${endIf}
 !macroend

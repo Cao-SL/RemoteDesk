@@ -11,7 +11,7 @@ const lines = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolea
 const services = () => lines(ps(`Get-CimInstance Win32_Service | ForEach-Object Name`)).filter((n) => /suidesk/i.test(n));
 const sas = () => ps(`(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System').SoftwareSASGeneration`);
 /** What Windows itself notes down about every program that ever ran. */
-const WINDOWS_OWN = /MuiCache|UserAssist|AppCompatFlags|\\bam\\|\\dam\\|FeatureUsage|HeapLeakDetection|AppSwitched|TaskFlow|\\Search\\|CloudStore|Notifications\\(Settings|Data)|Prefetch|\\WER\\|\\Recent\\|CrashDumps|DirectX\\UserGpu|\\Windows Defender\\|PushNotifications|CapabilityAccessManager|\\Diagnosis\\|Compatibility Assistant|\\INetCache\\|ActivitiesCache|SrumDB|\\Caches\\/i;
+const WINDOWS_OWN = /MuiCache|\\UFH\\ARP|NotifyIconSettings|RunNotification|UserAssist|AppCompatFlags|\\bam\\|\\dam\\|FeatureUsage|HeapLeakDetection|AppSwitched|TaskFlow|\\Search\\|CloudStore|Notifications\\(Settings|Data)|Prefetch|\\WER\\|\\Recent\\|CrashDumps|DirectX\\UserGpu|\\Windows Defender\\|PushNotifications|CapabilityAccessManager|\\Diagnosis\\|Compatibility Assistant|\\INetCache\\|ActivitiesCache|SrumDB|\\Caches\\/i;
 const reg = (key: string, ...more: string[]) => promisify(execFile)('reg.exe', ['query', key, ...more], { maxBuffer: 64 << 20, timeout: 100_000 }).then((r) => lines(r.stdout), (e) => { if (e.killed) throw new Error(`registry search too slow: ${key}`); return lines(String(e.stdout ?? '')); });
 /** Everything below a folder that carries our name, down to a depth where programs keep their things: whole disks take too long. */
 function files(dir: string, depth: number): string[] {
