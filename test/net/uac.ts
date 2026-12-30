@@ -9,7 +9,7 @@ import { desktopNow, finish, pass, ps, PS_ENV, PW, running, start, until } from 
 
 const PUB = 'C:\\Users\\Public\\', ANSWER = `${PUB}sd-answer.txt`, TYPED = `${PUB}sd-typed.txt`, POLICY = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
 const read = (f: string) => { try { return readFileSync(f, 'utf8').replace(/^\uFEFF/, '').trim(); } catch { return ''; } };
-const t = await start(18743), { open, look, seen, shot, sketch, state } = t;
+const t = await start(18743), { open, look, seen, shot, state } = t;
 /** The dialog: everything else on the protected desktop is dimmed. In picture pixels. */
 const box = () => t.user.evaluate(() => {
   const v = document.querySelector('video')!, W = v.videoWidth, H = v.videoHeight, c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -26,6 +26,8 @@ const box = () => t.user.evaluate(() => {
   }
   return { W, H, l, r, u, b, yes: null, runs: [] };
 });
+/** Part of the picture in letters, fine enough to read. */
+const close = (x: number, y: number) => t.user.evaluate(([cx, cy]) => { const v = document.querySelector('video')!, W = 110, H = 26, c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d')!; g.drawImage(v, cx - 110, cy - 39, 220, 78, 0, 0, W, H); const d = g.getImageData(0, 0, W, H).data, l = Array.from({ length: W * H }, (_, i) => (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3), lo = Math.min(...l), hi = Math.max(...l) - lo || 1; return Array.from({ length: H }, (_, r) => l.slice(r * W, r * W + W).map((b) => '_.:-=+*#%@'[Math.floor((b - lo) / hi * 9.99)]).join('')).join('\n'); }, [x, y]);
 const ask = () => {
   for (const f of [ANSWER, TYPED]) rmSync(f, { force: true });
   // Another administrator, because Windows never asks the built-in one that cloud machines are signed in with.
@@ -35,7 +37,7 @@ const ask = () => {
 const prompted = async (name: string, normal: number[]) => {
   await until('administrator prompt', async () => desktopNow() !== 'Default');
   await until('prompt in the picture', async () => { const n = await look(); return n.reduce((k, v, i) => k + (Math.abs(v - normal[i]) > 16 ? 1 : 0), 0) / n.length > 0.03; });
-  await t.user.waitForTimeout(1500); await shot(name); seen.push(await sketch());
+  await t.user.waitForTimeout(1500); await shot(name);
 };
 const closed = () => until('prompt gone', async () => desktopNow() === 'Default');
 const use = async (text: string) => {
@@ -79,19 +81,20 @@ $f.Add_Shown({ $f.Activate(); [void]$b.Focus(); [IO.File]::WriteAllText('${TYPED
   console.log(`::notice::prompt at ${JSON.stringify(b)}`);
   if (!b.yes) throw new Error('buttons not found in the picture');
   const x = v.x + (v.width - b.W * s) / 2 + b.yes.x * s, y = v.y + (v.height - b.H * s) / 2 + b.yes.y * s;
-  await t.user.mouse.move(x - 30, y - 20); await t.user.mouse.move(x, y, { steps: 5 }); await t.user.waitForTimeout(500); await shot('uac-2-pointing'); seen.push(await sketch());
+  seen.push(await close(b.yes.x + 50, b.yes.y));
+  await t.user.mouse.move(x - 30, y - 20); await t.user.mouse.move(x, y, { steps: 5 }); await t.user.waitForTimeout(500); await shot('uac-2-pointing'); seen.push(await close(b.yes.x + 50, b.yes.y));
   await t.user.mouse.click(x, y);
-  await until('accepted', async () => read(ANSWER) === 'accepted'); await closed();
-  pass('prompt accepted with the mouse');
-  await use('mouse1');
-  pass('the administrator window that opened takes the keyboard');
+  await until('answered', async () => read(ANSWER)); await closed();
+  if (read(ANSWER) === 'accepted') { pass('prompt accepted with the mouse'); await use('mouse1'); pass('the administrator window that opened takes the keyboard'); }
+  else await t.failed(new Error(`mouse on Yes, answer: ${read(ANSWER)}`));
   await t.user.getByLabel('断开连接').click();
 
   await t.app.a.close();
   await until('the service takes over', async () => running('SuiDeskHost'), 40_000);
   await open(); await t.user.waitForTimeout(3000); normal = await look(); ask(); await prompted('uac-3', normal);
   await t.user.keyboard.press('Alt+y');
-  await until('accepted', async () => read(ANSWER) === 'accepted'); await closed();
+  await until('answered', async () => read(ANSWER)); await closed();
+  if (read(ANSWER) !== 'accepted') throw new Error(`Alt+Y, answer: ${read(ANSWER)}`);
   await use('keys22');
   pass('the same without the program running');
   await t.user.getByLabel('断开连接').click();

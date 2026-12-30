@@ -1,5 +1,5 @@
 /** Installs, uses everything that leaves traces, uninstalls while it is running, and looks for what stayed behind. Then installs again. */
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -34,6 +34,8 @@ async function traces(): Promise<string[]> {
   return l.filter((x) => !l.some((y) => y !== x && x.startsWith(y + '\\')));
 }
 const gone = () => until('uninstalled', async () => !existsSync(DIR) && ps(`@(Get-Process | Where-Object { $_.Name -match '^Un_|^Au_|SuiDesk' }).Count`) === '0', 120_000);
+/** Presses Yes, or else the button that goes on, in the uninstaller's front window. Prints what that window says. */
+const PRESS = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -TypeDefinition 'using System; using System.Text; using System.Diagnostics; using System.Runtime.InteropServices; public class U { delegate bool P(IntPtr h, IntPtr l); [DllImport("user32")] static extern bool EnumWindows(P p, IntPtr l); [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h, P p, IntPtr l); [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h); [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder b, int n); [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr h, out int p); [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr h, int id); [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l); public static string Go() { string r = ""; EnumWindows((h, x) => { int p; GetWindowThreadProcessId(h, out p); string n; try { n = Process.GetProcessById(p).ProcessName; } catch { return true; } if (!n.StartsWith("Un") && !n.StartsWith("Au_") || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true; IntPtr b = GetDlgItem(h, 6); if (b == IntPtr.Zero) b = GetDlgItem(h, 1); if (b == IntPtr.Zero || !IsWindowEnabled(b) || !IsWindowVisible(b)) return true; EnumChildWindows(h, (c, y) => { var d = new StringBuilder(300); GetWindowTextW(c, d, 300); if (d.Length > 0 && IsWindowVisible(c)) r += "[" + d + "] "; return true; }, IntPtr.Zero); PostMessageW(b, 0xF5, IntPtr.Zero, IntPtr.Zero); return false; }, IntPtr.Zero); return r; } }'; [U]::Go()`;
 const shortcuts = () => [join(process.env.PUBLIC!, 'Desktop'), join(process.env.ProgramData!, 'Microsoft\\Windows\\Start Menu\\Programs')].flatMap((d) => readdirSync(d, { recursive: true }).map((f) => join(d, String(f)))).filter((f) => f.includes('随控'));
 
 const t = await start(18843, null);
@@ -57,7 +59,13 @@ try {
 
   run(`${DIR}\\Uninstall SuiDesk.exe`, '/S'); await gone();
   pass('uninstalled while it was running');
-  const left = (await traces()).filter((x) => x !== `file ${DATA}`);
+  // Windows itself may hold on to the folder of the service account until it restarts; then all of it has to be on its list.
+  const hostDir = 'C:\\Windows\\ServiceProfiles\\SuiDeskHost', later = lines(ps(`(Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager').PendingFileRenameOperations`)).map((x) => x.replace(/^\\\?\?\\/, '').toLowerCase());
+  const held = existsSync(hostDir) ? [hostDir, ...readdirSync(hostDir, { recursive: true }).map((f) => join(hostDir, String(f)))] : [];
+  if (held.length) console.log('::notice::still held ' + esc(held.join('\n')).slice(0, 1500) + '%0Aby ' + esc(ps(`Get-CimInstance Win32_Process | ForEach-Object { $o = (Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue).User; if ($o -match 'SuiDesk') { $_.Name + ' ' + $_.CommandLine } }; Get-ChildItem Registry::HKEY_USERS | ForEach-Object Name`)).slice(0, 1200));
+  const forgotten = held.filter((f) => !later.includes(f.toLowerCase()));
+  if (forgotten.length) { t.code = 1; console.log('::error::not on the list for the next restart ' + esc(forgotten.join('\n')).slice(0, 1500)); }
+  const left = (await traces()).filter((x) => x !== `file ${DATA}` && !(held.length && x === `file ${hostDir}`));
   if (left.length || services().length || shortcuts().length || sas() !== sas0) {
     for (let i = 0; i < left.length; i += 12) console.log('::error::left behind%0A' + esc(left.slice(i, i + 12).join('\n')).slice(0, 3500));
     console.log('::error::service log ' + esc(serviceLog()).slice(0, 3000));
@@ -71,8 +79,18 @@ try {
   if ((await t.state()).id !== id) throw new Error('another device code after installing again');
   pass('installed again: still signed in, same device code');
 
-  run(`${DIR}\\Uninstall SuiDesk.exe`, '/S', '--delete-app-data'); await gone();
+  // The way people do it: through the windows, in whatever language, by pressing the first button; the question is answered with yes.
+  spawn(`${DIR}\\Uninstall SuiDesk.exe`, [], { stdio: 'ignore' });
+  let asked = '';
+  await until('uninstalled through its windows', async () => {
+    const said = ps(PRESS); if (said) { console.log(said); if (said.includes('登录信息')) asked = said; }
+    return !existsSync(DIR) && ps(`@(Get-Process | Where-Object { $_.Name -match '^Un_|^Au_|SuiDesk' }).Count`) === '0';
+  }, 120_000);
+  if (!asked) throw new Error('nobody was asked about the settings');
   if (existsSync(DATA)) throw new Error('settings are still there');
-  pass('uninstalled together with the settings');
+  pass('uninstalled by hand together with the settings, after asking');
+  const rest = (await traces()).filter((x) => !(held.length && x === `file ${hostDir}`));
+  if (rest.length) throw new Error(`left behind: ${rest.join(' | ')}`);
+  pass('nothing at all left behind');
 } catch (e) { await t.failed(e); }
 await finish(t);

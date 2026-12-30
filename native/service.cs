@@ -123,7 +123,25 @@ static class Setup {
       why += ", unload " + Native.RegUnLoadKeyW(new IntPtr(unchecked((int)0x80000003)), sid + "_Classes") + " " + Native.RegUnLoadKeyW(new IntPtr(unchecked((int)0x80000003)), sid);
       Thread.Sleep(500);
     }
-    if (why != "") Program.Log("folder of the service account was not removed: " + why);
+    if (why == "") return;
+    Program.Log("folder of the service account is in use, the rest goes at the next restart: " + why);
+    const string list = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\";
+    string dir;
+    using (RegistryKey k = Registry.LocalMachine.OpenSubKey(list + sid)) dir = k == null ? null : k.GetValue("ProfileImagePath") as string;
+    // Nothing but the folder Windows names after this account.
+    if (dir == null || !string.Equals(Path.GetFileName(dir), Program.HostName, StringComparison.OrdinalIgnoreCase)) return;
+    Remove(dir);
+    Registry.LocalMachine.DeleteSubKeyTree(list + sid, false);
+  }
+  /// <summary>Deletes what can be deleted now and has Windows delete the rest when it starts next. Links are removed, not followed.</summary>
+  static void Remove(string path) {
+    try {
+      FileAttributes a = File.GetAttributes(path);
+      bool dir = (a & FileAttributes.Directory) != 0;
+      if (dir && (a & FileAttributes.ReparsePoint) == 0) foreach (string x in Directory.GetFileSystemEntries(path)) Remove(x);
+      if ((a & FileAttributes.ReparsePoint) == 0) File.SetAttributes(path, dir ? FileAttributes.Directory : FileAttributes.Normal);
+      if (dir) Directory.Delete(path, false); else File.Delete(path);
+    } catch (Exception) { Native.MoveFileExW(path, null, 4); }
   }
   /// <summary>"Start with Windows", which every user switches on for themselves. Only those signed in can be reached.</summary>
   static void ForgetStart() {
@@ -626,6 +644,7 @@ static class Native {
   [DllImport("userenv", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool DeleteProfileW(string sid, string path, string computer);
   [DllImport("advapi32", CharSet = CharSet.Unicode)] public static extern int RegUnLoadKeyW(IntPtr key, string sub);
   [DllImport("ntdll")] public static extern int RtlAdjustPrivilege(int privilege, bool on, bool thread, out bool was);
+  [DllImport("kernel32", CharSet = CharSet.Unicode)] public static extern bool MoveFileExW(string from, string to, uint flags);
   public static bool HasProfile(string sid) { using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid)) return k != null; }
   [DllImport("userenv", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr e, IntPtr t, bool inherit);
 
