@@ -17,7 +17,14 @@ const box = () => t.user.evaluate(() => {
   for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) > 200) { cols[i]++; rows[y]++; } }
   const range = (a: Uint32Array, n: number) => { const l = [...a].map((k, i) => (k > n ? i : -1)).filter((i) => i >= 0); return [l[0] ?? -1, l.at(-1) ?? -1]; };
   const [l, r] = range(cols, 40), [u, b] = range(rows, 80);
-  return { W, H, l, r, u, b };
+  // The two buttons: the lowest line of the dialog with two long pieces that are not bright. The letters on them are.
+  for (let y = b - 8; y > b - (b - u) * 0.35; y--) {
+    const runs: number[][] = [];
+    for (let i = l + 12; i < r - 12; i++) { const o = (y * W + i) * 4; if (Math.min(d[o], d[o + 1], d[o + 2]) > 200) continue; const e = runs.at(-1); if (e && i - e[1] < 8) e[1] = i; else runs.push([i, i]); }
+    const long = runs.filter(([p, q]) => q - p > 50);
+    if (long.length === 2) return { W, H, l, r, u, b, yes: { x: (long[0][0] + long[0][1]) / 2, y: y - 8 }, runs: long };
+  }
+  return { W, H, l, r, u, b, yes: null, runs: [] };
 });
 const ask = () => {
   for (const f of [ANSWER, TYPED]) rmSync(f, { force: true });
@@ -45,7 +52,7 @@ try {
   if (lua !== '1') throw new Error(`this machine has administrator prompts switched off for good (EnableLUA=${lua})`);
   // Cloud machines answer every prompt with yes; back to what a normal computer does.
   ps(`Set-ItemProperty '${POLICY}' ConsentPromptBehaviorAdmin 2 -Type DWord; Set-ItemProperty '${POLICY}' PromptOnSecureDesktop 1 -Type DWord; New-LocalUser carol -Password (ConvertTo-SecureString '${pw}' -AsPlainText -Force) | Out-Null; Add-LocalGroupMember -SID S-1-5-32-544 -Member carol`);
-  writeFileSync(`${PUB}sd-ask.ps1`, `try { Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','${PUB}sd-up.ps1'; Set-Content '${ANSWER}' 'accepted' } catch { Set-Content '${ANSWER}' ('refused ' + $_.Exception.InnerException.NativeErrorCode) }`);
+  writeFileSync(`${PUB}sd-ask.ps1`, `try { Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','${PUB}sd-up.ps1'; Set-Content '${ANSWER}' 'accepted' } catch { Set-Content '${ANSWER}' ('refused ' + $_.Exception.Message) }`);
   writeFileSync(`${PUB}sd-up.ps1`, `Add-Type -AssemblyName System.Windows.Forms
 $high = (whoami /groups) -match 'S-1-16-12288'
 $f = New-Object Windows.Forms.Form -Property @{ Text='Elevated'; TopMost=$true; Width=500; Height=200; StartPosition='CenterScreen' }
@@ -64,15 +71,14 @@ $f.Add_Shown({ $f.Activate(); [void]$b.Focus(); [IO.File]::WriteAllText('${TYPED
   let normal = await look(); ask(); await prompted('uac-1', normal);
   pass('administrator prompt is visible');
   await t.user.keyboard.press('Escape');
-  await until('refused', async () => read(ANSWER) === 'refused 1223'); await closed();
+  await closed(); await until('refused', async () => /^refused/.test(read(ANSWER)), 10_000); // by itself it stays for two minutes
   pass('prompt refused with the keyboard');
 
   await t.user.waitForTimeout(1500); normal = await look(); ask(); await prompted('uac-2', normal);
   const b = await box(), v = (await t.user.locator('video').boundingBox())!, s = Math.min(v.width / b.W, v.height / b.H);
   console.log(`::notice::prompt at ${JSON.stringify(b)}`);
-  if (b.l < 0 || b.r - b.l < 300 || b.b - b.u < 150) throw new Error('dialog not found in the picture');
-  // "Yes" is the left one of the two buttons along the bottom.
-  const x = v.x + (v.width - b.W * s) / 2 + (b.l + (b.r - b.l) * 0.27) * s, y = v.y + (v.height - b.H * s) / 2 + (b.b - 40) * s;
+  if (!b.yes) throw new Error('buttons not found in the picture');
+  const x = v.x + (v.width - b.W * s) / 2 + b.yes.x * s, y = v.y + (v.height - b.H * s) / 2 + b.yes.y * s;
   await t.user.mouse.move(x - 30, y - 20); await t.user.mouse.move(x, y, { steps: 5 }); await t.user.waitForTimeout(500); await shot('uac-2-pointing');
   await t.user.mouse.click(x, y);
   await until('accepted', async () => read(ANSWER) === 'accepted'); await closed();

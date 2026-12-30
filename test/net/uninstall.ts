@@ -48,6 +48,7 @@ try {
   const err = await t.app.home.evaluate((p) => window.desk!.app!.setUnattended(p), PW);
   if (err) throw new Error(`setUnattended: ${err}`);
   const id = (await t.state()).id;
+  await until('settings handed to the service', async () => ps(`(Get-ItemProperty 'HKLM:\\SOFTWARE\\SuiDesk\\Machine').Config.Length`));
   await t.app.a.close(); await until('stand-in runs', async () => running('SuiDeskHost'), 40_000); await new Promise((r) => setTimeout(r, 5000));
   await t.launch(); await online();
   // What Windows adds when somebody answers its firewall question.
