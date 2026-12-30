@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { DIR, esc, finish, pass, ps, PS_ENV, PW, running, start, until } from './installed.ts';
+import { DIR, esc, finish, pass, ps, PS_ENV, PW, running, serviceLog, start, until } from './installed.ts';
 
 const DATA = join(process.env.APPDATA!, 'SuiDesk'), SETUP = resolve('release', readdirSync('release').find((f) => /^SuiDesk-Setup-.*\.exe$/.test(f))!);
 const run = (exe: string, ...args: string[]) => execFileSync(exe, args, { timeout: 180_000, env: PS_ENV });
@@ -60,6 +60,7 @@ try {
   const left = (await traces()).filter((x) => x !== `file ${DATA}`);
   if (left.length || services().length || shortcuts().length || sas() !== sas0) {
     for (let i = 0; i < left.length; i += 12) console.log('::error::left behind%0A' + esc(left.slice(i, i + 12).join('\n')).slice(0, 3500));
+    console.log('::error::service log ' + esc(serviceLog()).slice(0, 3000));
     t.code = 1; console.log(`::error::services ${services().join()}; shortcuts ${shortcuts().join()}; Ctrl+Alt+Del policy ${sas0 || 'unset'} -> ${sas() || 'unset'}`);
   } else pass('nothing left behind except the settings');
   if (!existsSync(join(DATA, 'config.json'))) throw new Error('settings were deleted without asking');

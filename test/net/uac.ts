@@ -79,7 +79,7 @@ $f.Add_Shown({ $f.Activate(); [void]$b.Focus(); [IO.File]::WriteAllText('${TYPED
   console.log(`::notice::prompt at ${JSON.stringify(b)}`);
   if (!b.yes) throw new Error('buttons not found in the picture');
   const x = v.x + (v.width - b.W * s) / 2 + b.yes.x * s, y = v.y + (v.height - b.H * s) / 2 + b.yes.y * s;
-  await t.user.mouse.move(x - 30, y - 20); await t.user.mouse.move(x, y, { steps: 5 }); await t.user.waitForTimeout(500); await shot('uac-2-pointing');
+  await t.user.mouse.move(x - 30, y - 20); await t.user.mouse.move(x, y, { steps: 5 }); await t.user.waitForTimeout(500); await shot('uac-2-pointing'); seen.push(await sketch());
   await t.user.mouse.click(x, y);
   await until('accepted', async () => read(ANSWER) === 'accepted'); await closed();
   pass('prompt accepted with the mouse');
@@ -95,5 +95,5 @@ $f.Add_Shown({ $f.Activate(); [void]$b.Focus(); [IO.File]::WriteAllText('${TYPED
   await use('keys22');
   pass('the same without the program running');
   await t.user.getByLabel('断开连接').click();
-} catch (e) { await t.failed(e); }
+} catch (e) { console.log(`::error::answer “${read(ANSWER)}”, window “${read(TYPED)}”`); await t.failed(e); }
 await finish(t);

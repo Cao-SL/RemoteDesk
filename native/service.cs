@@ -103,8 +103,7 @@ static class Setup {
       hklm.DeleteSubKeyTree(Program.Key, false);
     }
     try { Directory.Delete(Updater.Dir, true); } catch { }
-    // Windows made a user folder for the stand-in's account the first time it ran. It stays in use for a moment after the end.
-    if (host != null) for (int i = 0; i < 20 && Native.HasProfile(host) && !Native.DeleteProfileW(host, null, null); i++) Thread.Sleep(500);
+    if (host != null) DropProfile(host);
     foreach (string left in new[] { // the account's picture, and the installer's copy of itself from when an update ran as SYSTEM
       Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Microsoft\User Account Pictures\NT SERVICE+" + Program.HostName + ".dat"),
       Path.Combine(Environment.SystemDirectory, @"config\systemprofile\AppData\Local\suidesk-updater"),
@@ -112,6 +111,19 @@ static class Setup {
     try { ForgetStart(); } catch { }
     using (Process p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netsh.exe"), "advfirewall firewall delete rule name=all program=\"" + Program.App + "\"") { UseShellExecute = false, CreateNoWindow = true })) p.WaitForExit(15000);
     try { EventLog.DeleteEventSource(Program.Name); } catch { }
+  }
+  /// <summary>Windows made a user folder for the stand-in's account the first time it ran, and may keep its registry part loaded.</summary>
+  static void DropProfile(string sid) {
+    string why = "";
+    for (int i = 0; i < 20 && Native.HasProfile(sid); i++) {
+      if (Native.DeleteProfileW(sid, null, null)) return;
+      why = "delete " + Marshal.GetLastWin32Error();
+      bool was;
+      Native.RtlAdjustPrivilege(17, true, false, out was); Native.RtlAdjustPrivilege(18, true, false, out was); // backup and restore: needed to unload
+      why += ", unload " + Native.RegUnLoadKeyW(new IntPtr(unchecked((int)0x80000003)), sid + "_Classes") + " " + Native.RegUnLoadKeyW(new IntPtr(unchecked((int)0x80000003)), sid);
+      Thread.Sleep(500);
+    }
+    if (why != "") Program.Log("folder of the service account was not removed: " + why);
   }
   /// <summary>"Start with Windows", which every user switches on for themselves. Only those signed in can be reached.</summary>
   static void ForgetStart() {
@@ -612,6 +624,8 @@ static class Native {
   [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string s, int rev, out IntPtr sd, IntPtr n);
   [DllImport("wtsapi32", SetLastError = true)] static extern bool WTSQueryUserToken(int s, out IntPtr t);
   [DllImport("userenv", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool DeleteProfileW(string sid, string path, string computer);
+  [DllImport("advapi32", CharSet = CharSet.Unicode)] public static extern int RegUnLoadKeyW(IntPtr key, string sub);
+  [DllImport("ntdll")] public static extern int RtlAdjustPrivilege(int privilege, bool on, bool thread, out bool was);
   public static bool HasProfile(string sid) { using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\" + sid)) return k != null; }
   [DllImport("userenv", SetLastError = true)] static extern bool CreateEnvironmentBlock(out IntPtr e, IntPtr t, bool inherit);
 

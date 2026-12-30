@@ -30,6 +30,8 @@ export const running = (s: string) => ps(`(Get-Service ${s}).Status`) === 'Runni
 /** Empty while a protected desktop is in front: programs of the user may not even ask for its name. */
 export const desktopNow = () => ps(`Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32")] public static extern IntPtr OpenInputDesktop(uint f, bool i, uint a); [DllImport("user32", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr h, int i, System.Text.StringBuilder b, int n, out int l);'; $d=[W.U]::OpenInputDesktop(0,$false,1); $b=New-Object Text.StringBuilder 200; $l=0; [void][W.U]::GetUserObjectInformationW($d,2,$b,400,[ref]$l); "$b"`);
 
+/** Also works after uninstalling, when Windows no longer knows who wrote these. */
+export const serviceLog = () => { try { return ps(`Get-EventLog -LogName Application -Source SuiDesk -Newest 25 -ErrorAction SilentlyContinue | ForEach-Object { $s = $_.ReplacementStrings -join ' '; $_.TimeGenerated.ToString('HH:mm:ss') + ' ' + $s.Substring(0,[Math]::Min(300,$s.Length)) }`); } catch (x) { return String(x); } };
 /** What is on the screen of this computer, in words. */
 const windows = () => { try { return `desktop “${desktopNow()}”\n` + ps(`Add-Type -TypeDefinition 'using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices; public class T { delegate bool P(IntPtr h, IntPtr l); [DllImport("user32")] static extern bool EnumWindows(P p, IntPtr l); [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h, P p, IntPtr l); [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder b, int n); [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr h, out int p); public static List<string> All() { var l = new List<string>(); EnumWindows((h, x) => { var b = new StringBuilder(300); int p; GetWindowTextW(h, b, 300); GetWindowThreadProcessId(h, out p); if (IsWindowVisible(h) && b.Length > 0) { string s = p + " " + b + ": "; EnumChildWindows(h, (c, y) => { var d = new StringBuilder(200); GetWindowTextW(c, d, 200); if (d.Length > 0) s += "[" + d + "] "; return true; }, IntPtr.Zero); l.Add(s.Length > 400 ? s.Substring(0, 400) : s); } return true; }, IntPtr.Zero); return l; } }'; [T]::All() | ForEach-Object { $_ + ' ' + (Get-Process -Id ($_ -split ' ')[0]).Name }`); } catch (e) { return String(e).slice(0, 500); } };
 
@@ -74,8 +76,7 @@ export async function start(port: number, profile: string | null = tmp('user')) 
     async failed(e: unknown) {
       t.code = 1;
       console.log('::error::FAIL ' + esc(String((e as Error).stack)).slice(0, 1500));
-      const log = (() => { try { return ps(`Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='SuiDesk'} -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Message.Substring(0,[Math]::Min(300,$_.Message.Length)) }`); } catch (x) { return String(x); } })();
-      console.log('::error::service log ' + esc(log).slice(0, 3000));
+      console.log('::error::service log ' + esc(serviceLog()).slice(0, 3000));
       console.log('::error::app log ' + said.join('%0A').slice(0, 3000));
       console.log('::error::windows ' + esc(windows()).slice(0, 2500));
       if (t.user) seen.push(await t.sketch().catch(() => ''));
