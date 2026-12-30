@@ -40,7 +40,7 @@ docker compose exec suidesk node server/server.mjs --setup-link   # 打印管理
 **用户**：
 
 1. 打开管理员发来的链接，设置密码。
-2. 运行 `release/SuiDesk-Setup-1.3.0.exe`，安装时确认一次管理员权限（也有免安装的 Portable 版，功能较少，见下表）。安装包没有代码签名，Windows 会提示“未知发布者”。
+2. 运行 `release/SuiDesk-Setup-1.3.1.exe`，安装时确认一次管理员权限（也有免安装的 Portable 版，功能较少，见下表）。安装包没有代码签名，Windows 会提示“未知发布者”。
 3. 用同一账号登录。之后开机自动上线，不用再登录。
 4. 在另一台电脑上打开随控，或用手机浏览器打开服务器地址，登录同一账号，在“我的电脑”里点要连接的那台，输入它的密码。信任之后可以免密。
 
