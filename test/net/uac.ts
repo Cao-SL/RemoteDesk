@@ -3,8 +3,9 @@
  * the mouse, the window that opens can be used, and all of it also works while the program itself is closed.
  */
 import { rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { randomInt } from 'node:crypto';
-import { desktopNow, finish, pass, ps, PW, running, start, until } from './installed.ts';
+import { desktopNow, finish, pass, ps, PS_ENV, PW, running, start, until } from './installed.ts';
 
 const PUB = 'C:\\Users\\Public\\', ANSWER = `${PUB}sd-answer.txt`, TYPED = `${PUB}sd-typed.txt`, POLICY = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
 const read = (f: string) => { try { return readFileSync(f, 'utf8').replace(/^\uFEFF/, '').trim(); } catch { return ''; } };
@@ -21,7 +22,8 @@ const box = () => t.user.evaluate(() => {
 const ask = () => {
   for (const f of [ANSWER, TYPED]) rmSync(f, { force: true });
   // Another administrator, because Windows never asks the built-in one that cloud machines are signed in with.
-  ps(`$c=New-Object Management.Automation.PSCredential('carol',(ConvertTo-SecureString '${pw}' -AsPlainText -Force)); Start-Process powershell.exe -Credential $c -WorkingDirectory '${PUB}' -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${PUB}sd-ask.ps1'`);
+  // Not waited for: it ends when the prompt has been answered.
+  spawn('powershell.exe', ['-NoProfile', '-Command', `$c=New-Object Management.Automation.PSCredential('carol',(ConvertTo-SecureString '${pw}' -AsPlainText -Force)); Start-Process powershell.exe -Credential $c -WorkingDirectory '${PUB}' -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${PUB}sd-ask.ps1'`], { stdio: 'ignore', env: PS_ENV });
 };
 const prompted = async (name: string, normal: number[]) => {
   await until('administrator prompt', async () => desktopNow() !== 'Default');
