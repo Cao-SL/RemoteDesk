@@ -1,7 +1,7 @@
 {
   "name": "suidesk",
   "productName": "SuiDesk",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "随控 SuiDesk - 端到端加密、P2P 优先的远程桌面",
   "author": "SuiDesk",
   "private": true,
