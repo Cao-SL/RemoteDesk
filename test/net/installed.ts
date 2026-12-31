@@ -32,6 +32,20 @@ export const desktopNow = () => ps(`Add-Type -Namespace W -Name U -MemberDefinit
 
 /** Also works after uninstalling, when Windows no longer knows who wrote these. */
 export const serviceLog = () => { try { return ps(`Get-EventLog -LogName Application -Source SuiDesk -Newest 25 -ErrorAction SilentlyContinue | ForEach-Object { $s = $_.ReplacementStrings -join ' '; $_.TimeGenerated.ToString('HH:mm:ss') + ' ' + $s.Substring(0,[Math]::Min(300,$s.Length)) }`); } catch (x) { return String(x); } };
+/** Why the stand-in runs or does not: both services, what was handed over (only whether it is there) and the programs. */
+export const standIn = () => { try { return ps(`$c=$null; try { $m=Get-ItemProperty 'HKLM:\\SOFTWARE\\SuiDesk\\Machine' -ErrorAction Stop; if($m.Config){ $c=$m.Config | ConvertFrom-Json } } catch {}
+  (Get-CimInstance Win32_Service -Filter "Name LIKE 'SuiDesk%'" | ForEach-Object { "$($_.Name)=$($_.State)/$($_.ProcessId)/$($_.ExitCode)" }) -join ' '
+  "owner=$([bool]$m.Owner) config=$([bool]$c) on=$($c.on) token=$([bool]$c.settings.token) key=$([bool]$c.key) perm=$([bool]$c.perm) samecode=$($c.perm.id -eq $c.id)"
+  (Get-CimInstance Win32_Process -Filter "Name LIKE 'SuiDesk%'" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { "$($_.ProcessId):$($_.Name)@$($_.CreationDate.ToString('HH:mm:ss')) $(if($_.CommandLine -match '--machine-host| service| host| agent'){$Matches[0]})" }) -join ' | '`).replace(/\r?\n/g, ' ; '); } catch (e) { return String(e).slice(0, 300); } };
+const scm = () => { try { return ps(`Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager';StartTime=(Get-Date).AddMinutes(-6)} -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'SuiDesk|\u968F\u63A7|timeout|timed out' } | Select-Object -First 12 | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss') + ' ' + $_.Id + ' ' + ($_.Message -split "\n")[0] }`); } catch (e) { return String(e).slice(0, 300); } };
+/** After the program was closed. Tells every change on the way. */
+export async function takenOver(ms = 40_000): Promise<number> {
+  const began = Date.now(), said: string[] = []; let last = '';
+  try {
+    await until('the service takes over', async () => { const s = standIn(); if (s !== last) { last = s; said.push(`${((Date.now() - began) / 1000).toFixed(1)} s ${s}`); } return /SuiDeskHost=Running/.test(s); }, ms);
+  } catch (e) { console.log('::error::stand-in ' + esc(said.join('\n')).slice(0, 3500)); throw e; }
+  return Math.round((Date.now() - began) / 1000);
+}
 /** What is on the screen of this computer, in words. */
 const windows = () => { try { return `desktop “${desktopNow()}”\n` + ps(`Add-Type -TypeDefinition 'using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices; public class T { delegate bool P(IntPtr h, IntPtr l); [DllImport("user32")] static extern bool EnumWindows(P p, IntPtr l); [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h, P p, IntPtr l); [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h); [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder b, int n); [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr h, out int p); public static List<string> All() { var l = new List<string>(); EnumWindows((h, x) => { var b = new StringBuilder(300); int p; GetWindowTextW(h, b, 300); GetWindowThreadProcessId(h, out p); if (IsWindowVisible(h) && b.Length > 0) { string s = p + " " + b + ": "; EnumChildWindows(h, (c, y) => { var d = new StringBuilder(200); GetWindowTextW(c, d, 200); if (d.Length > 0) s += "[" + d + "] "; return true; }, IntPtr.Zero); l.Add(s.Length > 400 ? s.Substring(0, 400) : s); } return true; }, IntPtr.Zero); return l; } }'; [T]::All() | ForEach-Object { $_ + ' ' + (Get-Process -Id ($_ -split ' ')[0]).Name }`); } catch (e) { return String(e).slice(0, 500); } };
 
@@ -77,6 +91,7 @@ export async function start(port: number, profile: string | null = tmp('user')) 
       t.code = 1;
       console.log('::error::FAIL ' + esc(String((e as Error).stack)).slice(0, 1500));
       console.log('::error::service log ' + esc(serviceLog()).slice(0, 3000));
+      console.log('::error::services ' + esc(`${standIn()}\n${scm()}`).slice(0, 3000));
       console.log('::error::app log ' + said.join('%0A').slice(0, 3000));
       console.log('::error::windows ' + esc(windows()).slice(0, 2500));
       if (t.user) seen.push(await t.sketch().catch(() => ''));

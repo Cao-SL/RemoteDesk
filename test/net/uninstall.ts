@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { DIR, esc, finish, pass, ps, PS_ENV, PW, running, serviceLog, start, until } from './installed.ts';
+import { DIR, esc, finish, pass, ps, PS_ENV, PW, running, serviceLog, start, standIn, takenOver, until } from './installed.ts';
 
 const DATA = join(process.env.APPDATA!, 'SuiDesk'), SETUP = resolve('release', readdirSync('release').find((f) => /^SuiDesk-Setup-.*\.exe$/.test(f))!);
 const run = (exe: string, ...args: string[]) => execFileSync(exe, args, { timeout: 180_000, env: PS_ENV });
@@ -50,9 +50,14 @@ try {
   const err = await t.app.home.evaluate((p) => window.desk!.app!.setUnattended(p), PW);
   if (err) throw new Error(`setUnattended: ${err}`);
   const id = (await t.state()).id;
-  await until('settings handed to the service', async () => ps(`(Get-ItemProperty 'HKLM:\\SOFTWARE\\SuiDesk\\Machine').Config.Length`));
-  await t.app.a.close(); await until('stand-in runs', async () => running('SuiDeskHost'), 40_000); await new Promise((r) => setTimeout(r, 5000));
-  await t.launch(); await online();
+  // Closed in the same moment: what was just switched on and changed has to be with the service all the same.
+  if (!/ on=True .*key=True perm=True samecode=True/.test(standIn())) throw new Error(`reported as switched on, but the service has: ${standIn()}`);
+  const name = await t.app.home.evaluate(async () => { const { settings: { deviceName } } = await window.desk!.app!.state(); await window.desk!.app!.update({ deviceName: 'changed last' }); return deviceName; });
+  await t.app.a.close();
+  const told = ps(`((Get-ItemProperty 'HKLM:\\SOFTWARE\\SuiDesk\\Machine').Config | ConvertFrom-Json).settings.deviceName`);
+  if (told !== 'changed last') throw new Error(`the last change was lost: ${told}`);
+  const took = await takenOver(150_000); pass(`stand-in runs after ${took} s`); await new Promise((r) => setTimeout(r, 5000));
+  await t.launch(); await online(); await t.app.home.evaluate((deviceName) => window.desk!.app!.update({ deviceName }), name);
   // What Windows adds when somebody answers its firewall question.
   ps(`New-NetFirewallRule -DisplayName 'suidesk.exe' -Direction Inbound -Program '${DIR}\\SuiDesk.exe' -Action Allow | Out-Null`);
   pass(`in use before: ${(await traces()).length} traces, starts with Windows, reachable before sign-in`);

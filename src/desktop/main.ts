@@ -192,10 +192,14 @@ let handing: NodeJS.Timeout | undefined;
 function handOver(): void {
   if (MACHINE || !service?.unattended) return;
   clearTimeout(handing);
-  handing = setTimeout(() => {
-    const { settings, id, trusted, pins, key } = store.data, perm = store.data.perm?.id === id ? store.data.perm : null;
-    void service!.setConfig(JSON.stringify({ on: settings.allowRemote && !!settings.token && !!key && !!(perm || trusted.length), settings, id, perm, trusted, pins, key }));
-  }, 300);
+  handing = setTimeout(() => void handNow(), 300);
+}
+/** False when the service did not confirm it. */
+async function handNow(): Promise<boolean> {
+  clearTimeout(handing); handing = undefined;
+  if (MACHINE || !service?.unattended) return false;
+  const { settings, id, trusted, pins, key } = store.data, perm = store.data.perm?.id === id ? store.data.perm : null;
+  return service.setConfig(JSON.stringify({ on: settings.allowRemote && !!settings.token && !!key && !!(perm || trusted.length), settings, id, perm, trusted, pins, key }));
 }
 async function takeOver(): Promise<void> { if (!MACHINE && service?.unattended) { await service.hosting(true); handOver(); } }
 
@@ -224,6 +228,7 @@ async function startService(): Promise<void> {
   service.onFrame = (f) => host?.webContents.send('host:feed', f);
   service.onKick = () => host?.webContents.send('host:kick', '*');
   service.start();
+  setInterval(() => service?.alive(), 5000); // from the very start: getting ready may take a while
   for (let i = 0; i < (MACHINE ? 600 : 15) && !service.ready; i++) await new Promise((r) => setTimeout(r, 100));
   if (!MACHINE) return;
   if (!service.machine || !service.config) { app.exit(1); return; }
@@ -255,7 +260,10 @@ async function setUnattended(password: string | null): Promise<string | null> {
     c.on('exit', res); c.on('error', () => res(null));
   });
   if (code !== 0 || !(await service.refresh())) { push(); return '没有获得管理员许可，未开启。永久密码已更新'; }
-  await takeOver(); push();
+  await takeOver();
+  // Only now is it true: without the settings nobody would answer once this program is closed.
+  if (!(await handNow())) { await service.off(); push(); return '系统服务没有收到设置，未开启。请再试一次'; }
+  push();
   return null;
 }
 
@@ -570,9 +578,9 @@ else {
   app.on('activate', showMain);
   app.on('window-all-closed', () => { if (MACHINE) return; if (process.platform === 'linux' && !main) app.quit(); });
   app.on('before-quit', () => { quitting = true; host?.webContents.send('host:kick', '*'); });
-  // Do not leave open ports behind on the router.
+  // Do not leave open ports behind on the router, nor keep the last changes from the service that takes over.
   let closed = false;
-  app.on('will-quit', (e) => { if (closed) return; e.preventDefault(); closed = true; void Promise.race([unmapAll(), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.exit(0)); });
+  app.on('will-quit', (e) => { if (closed) return; e.preventDefault(); closed = true; void Promise.race([Promise.all([unmapAll(), handing && handNow()]), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.exit(0)); });
   void app.whenReady().then(async () => {
     await startService();
     store = new Store(MACHINE ? service!.config! : undefined);
@@ -595,7 +603,7 @@ else {
     const displays = () => { host?.webContents.send('host:displays', listDisplays()); if (curtains.length) setCurtain(true); };
     screen.on('display-added', displays); screen.on('display-removed', displays); screen.on('display-metrics-changed', displays);
     createHost();
-    setInterval(() => { hostWatch.tick(5000); service?.alive(); }, 5000);
+    setInterval(() => hostWatch.tick(5000), 5000);
     startUpdater();
     if (MACHINE) return;
     // The path changes when an installation moves, e.g. from the user's folder to Program Files.

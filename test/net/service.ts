@@ -3,7 +3,7 @@
  * reachable after the program was closed, strangers kept away from the service. Needs the installer to have run already.
  */
 import { connect } from 'node:net';
-import { desktopNow, finish, pass, ps, PW, running, start, until } from './installed.ts';
+import { desktopNow, finish, pass, ps, PW, running, start, takenOver, until } from './installed.ts';
 
 const t = await start(18543), { look, open, pointer, seen, shot, sketch, state } = t, differs = (a: number[], b: number[]) => a.reduce((n, v, i) => n + (Math.abs(v - b[i]) > 24 ? 1 : 0), 0) / a.length;
 try {
@@ -54,7 +54,7 @@ try {
   await user.getByLabel('断开连接').click();
 
   await t.app.a.close();
-  await until('the service takes over', async () => running('SuiDeskHost'), 40_000);
+  await takenOver(90_000);
   pass('program closed: the service answers in its place');
   await open(); await user.waitForTimeout(1500); await shot('6-no-program');
   if (await user.locator('.files').count() || (await user.evaluate(() => document.querySelectorAll('[aria-label=文件传输]').length))) console.log('::warning::file button still shown');

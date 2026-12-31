@@ -58,6 +58,7 @@ jobs:
           "::add-mask::$pw"
           "WIN_PASSWORD=$pw" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: node test/net/${{ matrix.part }}.ts
+        env: { RUN: "${{ github.run_number }}" }
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: "installed-${{ matrix.part }}", path: test-output, if-no-files-found: ignore }
