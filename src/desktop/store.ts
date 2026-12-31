@@ -1,8 +1,9 @@
 import { app, safeStorage } from 'electron';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { LogEntry, Settings, TrustedDevice } from '../shared/desk.ts';
+import { readEither, writeTwice } from '../shared/safefile.ts';
 
 export interface Persisted {
   settings: Settings;
@@ -42,7 +43,7 @@ export class Store {
   /** First start of this installation. */
   fresh = true;
   onSave: () => void = () => {};
-  #memory = false;
+  #memory = false; #again?: NodeJS.Timeout;
   #file = join(app.getPath('userData'), 'config.json');
   #log = join(app.getPath('userData'), 'connections.jsonl');
 
@@ -56,28 +57,34 @@ export class Store {
       this.fresh = false; this.#memory = true;
       return;
     }
-    if (!existsSync(this.#file)) return;
+    if (!existsSync(this.#file) && !existsSync(this.#file + '.bak')) return;
     this.fresh = false;
+    // A power cut can damage the file; losing it means nobody reaches this computer until somebody signs in here again.
+    const good = readEither(this.#file, (t) => { const j = JSON.parse(t); if (!j || typeof j !== 'object' || !j.settings) throw new Error('config'); return j; });
+    if (good?.from !== this.#file) {
+      console.error(good ? 'config damaged, using the second copy' : 'config unreadable, starting fresh');
+      try { if (existsSync(this.#file)) renameSync(this.#file, this.#file + '.broken'); } catch (e) { console.error('config', e); }
+    }
+    if (!good) { this.fresh = true; return; }
     try {
-      const j = JSON.parse(readFileSync(this.#file, 'utf8'));
+      const j = good.data;
       const s = { ...d.settings, ...j.settings, perms: { ...d.settings.perms, ...j.settings?.perms } };
       const hash = unwrap(j.perm?.hash);
       this.data = {
         settings: { ...s, accessKey: undefined, server: s.server || builtIn(), token: unwrap(j.settings?.token) }, id: String(j.id ?? ''),
         perm: hash ? { id: String(j.perm.id), hash } : null, trusted: Array.isArray(j.trusted) ? j.trusted : [], pins: j.pins ?? {}, key: j.key ? JSON.parse(unwrap(j.key) || 'null') : null,
       };
-    } catch (e) {
-      console.error('config unreadable, starting fresh', e);
-      renameSync(this.#file, this.#file + '.broken');
-    }
+    } catch (e) { console.error('config unreadable, starting fresh', e); this.fresh = true; return; }
+    if (good.from !== this.#file) this.save();
   }
+  /** A full disk must not stop anything: it is tried again later. */
   save(): void {
     if (this.#memory) return;
     const d = this.data;
     const out = { ...d, key: d.key && wrap(JSON.stringify(d.key)), settings: { ...d.settings, token: wrap(d.settings.token) }, perm: d.perm && { id: d.perm.id, hash: wrap(d.perm.hash) } };
-    mkdirSync(app.getPath('userData'), { recursive: true });
-    writeFileSync(this.#file + '.tmp', JSON.stringify(out, null, 1), { mode: 0o600 });
-    renameSync(this.#file + '.tmp', this.#file);
+    clearTimeout(this.#again);
+    try { mkdirSync(app.getPath('userData'), { recursive: true }); writeTwice(this.#file, JSON.stringify(out, null, 1)); }
+    catch (e) { console.error('config not saved, trying again', e); this.#again = setTimeout(() => this.save(), 30_000); }
     this.onSave();
   }
   log(e: LogEntry): void {

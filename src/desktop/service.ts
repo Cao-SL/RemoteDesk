@@ -89,6 +89,8 @@ export class SystemService {
   async refresh(): Promise<boolean> { await this.#ask({ op: 'status' }, 'status'); return this.unattended; }
   async setConfig(data: string): Promise<boolean> { return !!(await this.#ask({ op: 'config', data }, 'config')); }
   async off(): Promise<void> { await this.#ask({ op: 'off' }, 'status'); }
+  /** The service restarts the stand-in, which nobody watches, when it stops saying this. Not needed for a program with a user. */
+  alive(): void { if (this.machine) this.#tell({ op: 'alive' }); }
   ctrlAltDel(): void { this.#tell({ op: 'sas' }); }
   update(manifest: string, sig: string, file: string): void { this.#tell({ op: 'update', manifest, sig, file }); }
 

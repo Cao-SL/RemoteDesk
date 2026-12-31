@@ -26,6 +26,7 @@ import { SystemService } from './service.ts';
 import { Updater } from './updater.ts';
 import { builtIn, Store } from './store.ts';
 import { ownMacs, wake } from './wake.ts';
+import { Watch } from './watch.ts';
 
 if (process.env.SUIDESK_PROFILE) app.setPath('userData', process.env.SUIDESK_PROFILE);
 app.setAppUserModelId('com.suidesk.app');
@@ -88,7 +89,14 @@ function showMain(): void {
   main.on('closed', () => { main = null; });
 }
 
+/** The window that answers connections. When it hangs it is ended, and the handler below starts a new one. */
+const hostWatch = new Watch(60_000, () => {
+  if (quitting || !host) return;
+  diag.note('被控', '60 秒没有反应，重新启动'); console.error('host window hangs, restarting it');
+  host.webContents.forcefullyCrashRenderer();
+});
 function createHost(): void {
+  hostWatch.alive();
   const w = host = createWindow('host', 'host.html', { width: 300, height: 200, skipTaskbar: true });
   w.on('closed', () => { if (host === w) host = null; });
   host.webContents.on('render-process-gone', (_e, d) => {
@@ -397,6 +405,7 @@ async function ask(title: string, message: string, detail: string, ok: string): 
 function wireIpc(): void {
   handle('host', 'host:ready', () => hostConfig());
   handle('host', 'host:key', () => store.data.key);
+  listen('host', 'host:alive', () => hostWatch.alive());
   listen('host', 'host:capture', (_e, on: boolean, fps: number) => service?.capture(!!on, Number(fps) || 15));
   listen('host', 'host:drawn', () => service?.drawn());
   listen('host', 'host:status', (_e, l: HostLink, id: string) => {
@@ -586,6 +595,7 @@ else {
     const displays = () => { host?.webContents.send('host:displays', listDisplays()); if (curtains.length) setCurtain(true); };
     screen.on('display-added', displays); screen.on('display-removed', displays); screen.on('display-metrics-changed', displays);
     createHost();
+    setInterval(() => { hostWatch.tick(5000); service?.alive(); }, 5000);
     startUpdater();
     if (MACHINE) return;
     // The path changes when an installation moves, e.g. from the user's folder to Program Files.

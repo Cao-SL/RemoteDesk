@@ -11,6 +11,7 @@ import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { MAX_WS_MESSAGE } from '../shared/protocol.ts';
 import type { IceServer } from '../shared/protocol.ts';
+import { writeSafe } from '../shared/safefile.ts';
 import { UPDATE_FILE } from '../shared/update.ts';
 import { Accounts, createSetup } from './accounts.ts';
 import { Audit } from './audit.ts';
@@ -91,9 +92,12 @@ async function tlsFiles(): Promise<{ cert: string; key: string }> {
 // ---------- relay ----------
 
 function persistedSecret(name: string): string {
-  const f = join(dataDir, name);
-  if (!existsSync(f)) writeFileSync(f, randomBytes(32).toString('hex'), { mode: 0o600 });
-  return readFileSync(f, 'utf8').trim();
+  const f = join(dataDir, name), old = existsSync(f) ? readFileSync(f, 'utf8').trim() : '';
+  if (/^[\x21-\x7e]{32,}$/.test(old)) return old;
+  // Missing, or damaged: an empty secret would let anyone use the relay. Clients simply get new credentials.
+  const secret = randomBytes(32).toString('hex');
+  writeSafe(f, secret);
+  return secret;
 }
 
 const turnPort = int('TURN_PORT', 3478), turnsPort = realCert ? int('TURNS_PORT', 5349) : 0;
@@ -168,6 +172,9 @@ function sendUpdate(req: http.IncomingMessage, res: http.ServerResponse, name: s
   s.pipe(res);
 }
 
+/** The browser is on HTTPS, with us or with the proxy in front of us. */
+const viaTls = (req: http.IncomingMessage): boolean => realCert || (trustProxy && req.headers['x-forwarded-proto'] === 'https');
+
 function onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
   const host = HOST_RE.test(req.headers.host ?? '') ? req.headers.host! : '';
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -178,10 +185,10 @@ function onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader('Content-Security-Policy', [
     "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob:", 'media-src blob:',
-    `connect-src 'self'${host ? ` wss://${host}${plainHttp ? ` ws://${host}` : ''}` : ''}`,
+    `connect-src 'self'${host ? ` wss://${host}${plainHttp && !viaTls(req) ? ` ws://${host}` : ''}` : ''}`,
     "manifest-src 'self'", "worker-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ].join('; '));
-  if (realCert) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  if (viaTls(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
   const path = (req.url ?? '/').split('?')[0];
   if (path === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok'); return; }
@@ -197,9 +204,10 @@ function onRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
 
 // ---------- wiring ----------
 
-const devices = new DeviceStore(join(dataDir, 'devices.json'));
-const accounts = new Accounts(join(dataDir, 'accounts.json'));
-const backups = new Backups(dataDir, backupDir, () => { devices.flush(); accounts.flush(); });
+const backups = new Backups(dataDir, backupDir, () => { const a = devices.flush(), b = accounts.flush(); if (!a || !b) throw new Error('数据没有写入磁盘'); });
+for (const r of backups.repair()) { log(`警告: ${r.file} 已损坏，已改用 ${r.from}。损坏的文件另存为 ${r.file}.damaged`); record('restore', `${r.file} ← ${basename(r.from)}`); }
+const devices = new DeviceStore(join(dataDir, 'devices.json'), log);
+const accounts = new Accounts(join(dataDir, 'accounts.json'), Date.now, log);
 backups.start(log);
 let turn: TurnServer | undefined;
 const hub = new Hub({ accounts, devices, backups, audit, iceServers, stopRelay: (id) => turn?.stopAccount(id), log });

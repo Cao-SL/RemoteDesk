@@ -154,7 +154,7 @@ static class Setup {
 // ---------- the SYSTEM service ----------
 
 class Client {
-  public NamedPipeServerStream Pipe; public int Pid, Session; public string Sid; public bool Hosting, Machine; public Process Agent;
+  public NamedPipeServerStream Pipe; public int Pid, Session; public string Sid; public bool Hosting, Machine, Beats; public int Quiet; public Process Agent;
   readonly object gate = new object();
   public void Send(object o) {
     byte[] b = Encoding.UTF8.GetBytes(new JavaScriptSerializer { MaxJsonLength = 1 << 20 }.Serialize(o) + "\n");
@@ -236,6 +236,7 @@ class MainService : ServiceBase {
 
   void Handle(Client c, Dictionary<string, object> m) {
     switch (Str(m, "op")) {
+      case "alive": c.Beats = true; c.Quiet = 0; return;
       case "hello": {
         // Only this service can write here, which tells the program it is not talking to an impostor.
         string nonce = Str(m, "nonce") ?? "";
@@ -285,6 +286,7 @@ class MainService : ServiceBase {
   // The other service runs exactly while it is wanted and the owner's own program is not there.
   void Decide() {
     while (!stopping) {
+      Watch();
       try {
         bool hosting; lock (gate) hosting = clients.Any(c => c.Hosting);
         bool want = !hosting && DateTime.UtcNow >= hostNotBefore && Wanted();
@@ -294,6 +296,18 @@ class MainService : ServiceBase {
         }
       } catch (Exception e) { Program.Log("decide: " + e.Message); Thread.Sleep(5000); }
       changed.WaitOne(1500);
+    }
+  }
+  /// <summary>The stand-in runs where nobody sees it hang. Counting rounds instead of time keeps sleep from looking like a hang.</summary>
+  readonly Stopwatch round = Stopwatch.StartNew();
+  void Watch() {
+    if (round.ElapsedMilliseconds < 1000) return; // woken up early
+    round.Restart();
+    lock (gate) foreach (Client c in clients) {
+      if (!c.Machine || !c.Beats || ++c.Quiet < 60) continue;
+      c.Quiet = 0;
+      Program.Log("the stand-in hangs, restarting it");
+      try { Process.GetProcessById((int)c.Pid).Kill(); } catch (Exception e) { Program.Log("restart: " + e.Message); }
     }
   }
   static bool Wanted() {

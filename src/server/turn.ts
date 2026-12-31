@@ -9,6 +9,7 @@ import type { Address, StunMessage } from './stun.ts';
 const REALM = 'suidesk';
 const PERMISSION_MS = 5 * 60_000, CHANNEL_MS = 10 * 60_000, NONCE_MS = 60 * 60_000;
 const MAX_LIFETIME = 3600, DEFAULT_LIFETIME = 600;
+const MAX_TCP = 4000, MAX_TCP_PER_IP = 200;
 
 export interface TurnOptions {
   port: number; tlsPort?: number; tls?: () => tls.SecureContextOptions;
@@ -63,6 +64,7 @@ export class TurnServer {
   #limit = new RateLimiter(300, 10);
   #udp: dgram.Socket[] = [];
   #tcp: net.Server[] = [];
+  #open = new Map<string, number>(); #openAll = 0;
 
   constructor(o: TurnOptions) { this.#o = o; }
 
@@ -110,7 +112,10 @@ export class TurnServer {
 
   #stream(s: net.Socket, kind: string): void {
     const ip = plainIp(s.remoteAddress ?? ''), port = s.remotePort ?? 0;
-    if (!ip) { s.destroy(); return; }
+    const from = ipBucket(ip || '0.0.0.0'), n = this.#open.get(from) ?? 0;
+    if (!ip || n >= MAX_TCP_PER_IP || this.#openAll >= MAX_TCP) { s.on('error', () => {}); s.destroy(); return; }
+    this.#open.set(from, n + 1); this.#openAll++;
+    s.on('close', () => { const k = this.#open.get(from)! - 1; k > 0 ? this.#open.set(from, k) : this.#open.delete(from); this.#openAll--; });
     const t: Transport = {
       key: `${kind}|${ip}|${port}`, ip, port, stream: true,
       // Realtime media: dropping beats queueing when the client cannot keep up.
@@ -138,6 +143,10 @@ export class TurnServer {
 
   /** Entry point for every packet or frame received from a client. */
   handle(b: Buffer, t: Transport): void {
+    // Nothing a stranger sends may end the service.
+    try { this.#handle(b, t); } catch (e) { this.#o.log(`TURN: 数据包处理失败: ${(e as Error).stack ?? e}`); }
+  }
+  #handle(b: Buffer, t: Transport): void {
     if (b.length >= 4 && (b[0] & 0xc0) === 0x40) { this.#channelData(b, t); return; }
     if (!isStun(b)) return;
     const m = decode(b);

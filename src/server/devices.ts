@@ -1,17 +1,17 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomInt } from 'node:crypto';
 import { ID_RE } from '../shared/protocol.ts';
+import { Saved } from './saved.ts';
 
 /** Device ID <-> public key. IDs are only handed to whoever proves possession of the key. */
 export class DeviceStore {
-  #file: string;
   #byPub = new Map<string, { id: string; seen: number }>();
   #ids = new Set<string>();
-  #timer?: NodeJS.Timeout;
+  #saved: Saved;
 
-  constructor(file: string) {
-    this.#file = file;
+  constructor(file: string, log?: (m: string) => void) {
+    this.#saved = new Saved(file, () => JSON.stringify(Object.fromEntries(this.#byPub)), log);
     mkdirSync(dirname(file), { recursive: true });
     let raw: string;
     try { raw = readFileSync(file, 'utf8'); } catch (e: any) { if (e.code === 'ENOENT') return; throw e; }
@@ -31,12 +31,8 @@ export class DeviceStore {
       this.#byPub.set(pub, d); this.#ids.add(id);
     }
     d.seen = Date.now();
-    this.#timer ??= setTimeout(() => this.flush(), 2000);
+    this.#saved.soon(2000);
     return d.id;
   }
-  flush(): void {
-    clearTimeout(this.#timer); this.#timer = undefined;
-    writeFileSync(this.#file + '.tmp', JSON.stringify(Object.fromEntries(this.#byPub)), { mode: 0o600 });
-    renameSync(this.#file + '.tmp', this.#file);
-  }
+  flush(): boolean { return this.#saved.flush(); }
 }

@@ -21,7 +21,7 @@ if (role === 'host') desk.host = {
   displays: () => call('host:displays'), selectDisplay: (id) => call('host:select-display', id),
   input: (sid, d, m) => tell('host:input', sid, d, m), shortcut: (k) => tell('host:shortcut', k), releaseInput: (sid) => tell('host:release-input', sid),
   setClipboard: (t) => tell('host:set-clipboard', t), setImage: (d) => tell('host:set-image', d), hide: (v) => tell('host:hide', v), macs: () => call('host:macs'), wake: (m) => tell('host:wake', m),
-  key: () => call('host:key'), capture: (v, fps) => tell('host:capture', v, fps), drawn: () => tell('host:drawn'),
+  key: () => call('host:key'), alive: () => tell('host:alive'), capture: (v, fps) => tell('host:capture', v, fps), drawn: () => tell('host:drawn'),
   fs: {
     list: (p) => call('fs:list', p), openRead: (p) => call('fs:open-read', p), read: (h) => call('fs:read', h),
     openWrite: (d, n, s) => call('fs:open-write', d, n, s), write: (h, d) => call('fs:write', h, d), close: (h, c) => call('fs:close', h, c),

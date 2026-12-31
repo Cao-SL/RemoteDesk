@@ -14,7 +14,7 @@ mkdirSync(shots, { recursive: true });
 export const tmp = (n: string) => mkdtempSync(join(tmpdir(), `suidesk-${n}-`));
 /** Never hang without a word: tells the last thing that was waited for. */
 let at = 'start';
-setTimeout(() => { console.log(`::error::STUCK after: ${at}`); process.exit(2); }, 7 * 60_000).unref();
+setTimeout(() => { console.log(`::error::STUCK after: ${at}`); process.exit(2); }, 9 * 60_000).unref();
 export const until = async <T>(what: string, fn: () => Promise<T | false | null | undefined>, ms = 30_000): Promise<T> => {
   at = what;
   let last: unknown;

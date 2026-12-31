@@ -1,6 +1,7 @@
-import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuditEntry } from '../shared/account.ts';
+import { writeSafe } from '../shared/safefile.ts';
 
 const MAX_BYTES = 4 << 20, KEEP = 10_000, PAGE = 50;
 type Stored = AuditEntry & { /** Done by the administrator or on the server itself. */ a?: 1 };
@@ -11,14 +12,18 @@ type Stored = AuditEntry & { /** Done by the administrator or on the server itse
  */
 export class Audit {
   static FILE = 'audit.jsonl';
-  #file: string; #last = 0; #now: () => number; #max: number; #keep: number;
+  #file: string; #last = 0; #torn = true; #now: () => number; #max: number; #keep: number;
   constructor(dir: string, now: () => number = Date.now, max = MAX_BYTES, keep = KEEP) { this.#file = join(dir, Audit.FILE); this.#now = now; this.#max = max; this.#keep = keep; }
 
   /** Throws when it cannot be written. */
   add(e: Omit<AuditEntry, 'at'>, admin: boolean): void {
     if (!this.#last) this.#last = this.#read().at(-1)?.at ?? 0;
     this.#last = Math.max(this.#now(), this.#last + 1); // the time also tells entries apart
-    appendFileSync(this.#file, JSON.stringify({ at: this.#last, ...e, ...(admin ? { a: 1 } : {}) } satisfies Stored) + '\n', { mode: 0o600 });
+    // A crash or a full disk may have left half a line, which must not swallow this one too.
+    const gap = this.#torn && existsSync(this.#file) ? '\n' : '';
+    this.#torn = true;
+    appendFileSync(this.#file, gap + JSON.stringify({ at: this.#last, ...e, ...(admin ? { a: 1 } : {}) } satisfies Stored) + '\n', { mode: 0o600 });
+    this.#torn = false;
     if (statSync(this.#file).size > this.#max) this.#trim();
   }
 
@@ -32,8 +37,7 @@ export class Audit {
     const admin = last(all.filter((e) => e.a), this.#keep), some = Math.min(failed.length, Math.floor(this.#keep / 10));
     const own = last(all.filter((e) => !e.a && e.op !== 'login-failed'), this.#keep - admin.length - some);
     const l = [...admin, ...own, ...last(failed, this.#keep - admin.length - own.length)].sort((a, b) => a.at - b.at);
-    writeFileSync(this.#file + '.tmp', l.map((e) => JSON.stringify(e) + '\n').join(''), { mode: 0o600 });
-    renameSync(this.#file + '.tmp', this.#file);
+    writeSafe(this.#file, l.map((e) => JSON.stringify(e) + '\n').join(''));
   }
 
   /** Failed sign-ins since then, oldest first. */

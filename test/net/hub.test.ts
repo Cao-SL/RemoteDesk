@@ -16,9 +16,9 @@ import { boostStartBitrate, planEncoding } from '../../src/client/core/rtc.ts';
 const LIM: Limits = { label: '', expires: 0, maxDevices: 0, quota: 0, disabled: false };
 const PASS = 'goodpass12';
 let dirs = 0;
-async function world() {
+async function world(now?: () => number) {
   const dir = mkdtempSync(join(tmpdir(), `suidesk-hub${dirs++}-`)), accounts = new Accounts(join(dir, 'accounts.json')), audit = new Audit(dir), stopped: string[] = [];
-  const hub = new Hub({ accounts, audit, devices: new DeviceStore(join(dir, 'devices.json')), log: () => {}, stopRelay: (id) => { stopped.push(id); }, iceServers: (h, sid, acc) => [{ urls: [`stun:${h}`], username: `${sid}|${acc}` }] });
+  const hub = new Hub({ now, accounts, audit, devices: new DeviceStore(join(dir, 'devices.json')), log: () => {}, stopRelay: (id) => { stopped.push(id); }, iceServers: (h, sid, acc) => [{ urls: [`stun:${h}`], username: `${sid}|${acc}` }] });
   const user = async (name: string, l: Partial<Limits> = {}) => { const u = accounts.add(name, { ...LIM, ...l }); await accounts.claim(accounts.invite(u), PASS, { name: 'first', os: 'x', kind: 'web' }); return u; };
   return { dir, hub, accounts, stopped, user };
 }
@@ -217,4 +217,37 @@ test('failed sign-ins reach the record, without what was typed', async () => {
   assert.equal(l[0].ip, s.ip); assert.equal(l[0].device, 'Some phone'); assert.equal((await admin.call('users')).failed, 10);
   const raw = readFileSync(join(w.dir, Audit.FILE), 'utf8'); for (const x of ['wrong-one', 'my-secret-pw', PASS]) assert.ok(!raw.includes(x));
   assert.equal(await (await signedIn(w, 'dora', 'web', (await client(w.hub).call('login', { user: 'dora', pass: PASS, device })).token)).c.call('audit', { failed: true }), 'forbidden');
+});
+
+test('strangers cannot keep the owner of an account from signing in', async () => {
+  const w = await world(), device = { name: 'x', os: 'x', kind: 'web' }; await w.user('ann');
+  const home = client(w.hub), first = await home.call('login', { user: 'ann', pass: PASS, device }); assert.ok(first.token);
+  // Two addresses are not in anybody's way any more.
+  for (let k = 0; k < 2; k++) { const s = client(w.hub); for (let i = 0; i < 10; i++) assert.equal(await s.call('login', { user: 'ann', pass: 'wrong-1', device }), 'bad-login'); assert.equal(await s.call('login', { user: 'ann', pass: 'wrong-1', device }), 'rate-limited'); }
+  assert.ok((await client(w.hub).call('login', { user: 'ann', pass: PASS, device })).token, 'also from a new place');
+  // Very many of them do use up what strangers get together, however the name is written, but never what the owner gets at home.
+  const names = ['ann', 'Ann', ' ANN ', 'ａｎｎ']; let left = 0;
+  for (let k = 0; k < 20; k++) { const s = client(w.hub); for (let i = 0; i < 10; i++) if (await s.call('login', { user: names[i % 4], pass: 'wrong-1', device }) === 'bad-login') left++; }
+  assert.ok(left > 100 && left < 135, `${left} more guesses`);
+  assert.equal(await client(w.hub).call('login', { user: 'ann', pass: PASS, device }), 'rate-limited');
+  assert.ok((await client(w.hub, home.ip).call('login', { user: 'ann', pass: PASS, device })).token, 'the usual place always works');
+  // Asking for the password again has its own limit, which strangers do not touch.
+  const { c } = await signedIn(w, 'ann', 'web', first.token); assert.deepEqual(await c.call('password', { old: PASS, pass: 'goodpass13' }), {});
+  for (let i = 0; i < 9; i++) assert.equal(await c.call('password', { old: 'nope', pass: 'goodpass14' }), 'bad-login'); assert.equal(await c.call('password', { old: 'goodpass13', pass: 'goodpass14' }), 'rate-limited');
+});
+test('silent connections are closed, hanging computers go offline', async () => {
+  const clock = { t: Date.now() }, w = await world(() => clock.t); await w.user('ann');
+  const idle = client(w.hub), h = await host(w, 'ann'), { c: web } = await signedIn(w, 'ann'), pass = (ms: number) => { clock.t += ms; w.hub.sweep(); };
+  pass(45_000); assert.ok(!idle.closed); h.c.send({ t: 'ping' });
+  pass(30_000); assert.ok(idle.closed, 'never signed in'); assert.ok(!h.c.closed); assert.ok(!web.closed);
+  pass(45_000); assert.ok(!h.c.closed, 'within its time'); assert.equal(w.hub.stats.hosts, 1);
+  pass(30_000); assert.ok(h.c.closed, 'has not said anything for too long'); assert.equal(w.hub.stats.hosts, 0); assert.ok(!web.closed, 'browsers may sleep in the background');
+  web.send({ t: 'connect', target: h.code }); assert.equal((await web.next('error')).code, 'unavailable');
+  const many = Array.from({ length: 2001 }, () => client(w.hub, '203.0.113.7')); assert.ok(many[0].closed, 'the oldest makes room'); assert.ok(!many[1].closed && !many[2000].closed && !web.closed);
+});
+test('nonsense never ends the service', async () => {
+  const w = await world(); await w.user('ann'); const { c } = await signedIn(w, 'ann');
+  const odd = [null, 1, 'x', [], {}, { t: 1 }, { t: 'hello' }, { t: 'register', pub: 1 }, { t: 'connect', target: {} }, { t: 'relay', sid: {}, d: 1 }, { t: 'grant' }, { t: 'close', sid: [] }, { t: 'ice', sid: null }, { t: 'call' }, { t: 'call', n: 1, op: '__proto__', a: null }, { t: 'call', n: 2, op: 'login', a: { user: {}, pass: [], device: 5 } }, { t: 'call', n: 3, op: 'removeDevice', a: { id: {} } }, { t: 'call', n: 4, op: 'macs', a: { macs: {} } }];
+  for (const m of odd) { client(w.hub).send(m); c.send(m); }
+  await new Promise((r) => setTimeout(r, 300)); assert.ok((await signedIn(w, 'ann')).c);
 });

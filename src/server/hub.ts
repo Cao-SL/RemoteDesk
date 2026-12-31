@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { MAX_WS_MESSAGE, PROTOCOL, safeLabel } from '../shared/protocol.ts';
 import type { ClientMsg, IceServer, ServerError, ServerMsg } from '../shared/protocol.ts';
 import type { AuditEntry, DeviceInfo, FailReason, Limits, NewDevice, Op, Ops, UserInfo } from '../shared/account.ts';
+import { normalizeName } from '../shared/account.ts';
 import { lv } from '../shared/bytes.ts';
 import { verifySig } from '../shared/identity.ts';
 import { OpError } from './accounts.ts';
@@ -15,6 +16,8 @@ export interface Socket { send(s: string): void; close(): void }
 
 interface Client {
   sock: Socket; ip: string; host: string; nonce: string; ready: boolean;
+  /** When it connected, and when it last said something. */
+  since: number; heard: number;
   /** Set for signed-in devices; a helper with a ticket has neither. */
   user?: string; device?: string;
   ticket?: Ticket; guest?: string;
@@ -26,6 +29,10 @@ interface Session { sid: string; host: Client; viewer: Client; granted: boolean;
 interface Ticket { h: string; code: string; until: number; guest?: string; live: number }
 
 const TICKET_MS = 10 * 60_000, RESUME_MS = 3 * 60_000;
+/** Time to sign in. The program asks for everything it needs before that within about half a minute. */
+const HELLO_MS = 60_000, MAX_UNKNOWN = 2000;
+/** Computers say something every 15 seconds. The system answers pings even when the program itself hangs, so those prove nothing. */
+const SILENT_MS = 90_000;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export interface HubOptions {
@@ -39,6 +46,7 @@ export interface HubOptions {
   /** Lasting record of what was done to accounts and devices. */
   audit?: Audit;
   log(msg: string): void;
+  now?(): number;
 }
 
 const LIMITS = ['label', 'expires', 'maxDevices', 'quota', 'disabled'] as const;
@@ -52,12 +60,18 @@ const changes = (from: Limits | null, to: Limits): AuditEntry['changes'] => Obje
 export class Hub {
   #o: HubOptions; #a: Accounts; #failures: Failures;
   #clients = new Set<Client>();
+  /** Connections that have not signed in. */
+  #unknown = 0;
   #hosts = new Map<string, Client>();
   #sessions = new Map<string, Session>();
   #tickets = new Map<string, Ticket>();
   #notify = new Map<string, NodeJS.Timeout>();
   #loginByIp = new RateLimiter(10, 300);
-  #loginByName = new RateLimiter(20, 900);
+  /** Per account and network, then for all strangers together: guessing stays slow, and it takes many networks to be in the owner's way. */
+  #loginFrom = new RateLimiter(15, 900);
+  #loginByStrangers = new RateLimiter(150, 900);
+  /** Password asked again of somebody who is signed in. */
+  #proof = new RateLimiter(10, 900);
   #badToken = new RateLimiter(30, 300);
   #connectByIp = new RateLimiter(20, 60);
   #connectByTarget = new RateLimiter(30, 60);
@@ -67,17 +81,20 @@ export class Hub {
 
   constructor(o: HubOptions) {
     this.#o = o; this.#a = o.accounts; this.#failures = new Failures(o.audit, o.log);
-    setInterval(() => this.#sweep(), 15_000).unref();
+    setInterval(() => this.sweep(), 15_000).unref();
     setInterval(() => this.#a.prune(), 6 * 3600_000).unref();
   }
 
   get stats() { return { clients: this.#clients.size, hosts: this.#hosts.size, sessions: this.#sessions.size }; }
 
   connect(sock: Socket, ip: string, host: string): { message(raw: string): void; close(): void } {
-    const c: Client = { sock, ip, host, nonce: randomBytes(24).toString('base64url'), ready: false, sessions: new Set(), registering: false, watching: false, busy: 0 };
+    const c: Client = { sock, ip, host, nonce: randomBytes(24).toString('base64url'), ready: false, since: this.#now(), heard: this.#now(), sessions: new Set(), registering: false, watching: false, busy: 0 };
+    // The one that has been silent longest goes first; real ones sign in within moments.
+    if (++this.#unknown > MAX_UNKNOWN) for (const old of this.#clients) if (!old.ready) { this.#cut(old); break; }
     this.#clients.add(c);
     this.#send(c, { t: 'challenge', v: PROTOCOL, nonce: c.nonce });
-    return { message: (raw) => void this.#message(c, raw), close: () => this.#gone(c) };
+    // Nothing a client sends may end the service.
+    return { message: (raw) => void this.#message(c, raw).catch((e) => { this.#o.log(`消息处理失败: ${(e as Error).stack ?? e}`); this.#cut(c); }), close: () => this.#gone(c) };
   }
 
   /** Relay traffic of an account, reported by the TURN server. */
@@ -86,6 +103,10 @@ export class Hub {
     this.#o.log(`账号 ${this.#a.user(account)?.name} 本月中转流量已用完，之后只能直连`);
     this.#o.stopRelay(account);
   }
+
+  #now(): number { return this.#o.now?.() ?? Date.now(); }
+  #cut(c: Client): void { c.sock.close(); this.#gone(c); }
+  #accept(c: Client): void { c.ready = true; this.#unknown--; }
 
   /** Before the service ends. */
   flush(): void { this.#failures.flush(); }
@@ -98,6 +119,7 @@ export class Hub {
 
   async #message(c: Client, raw: string): Promise<void> {
     if (!this.#clients.has(c)) return;
+    c.heard = this.#now();
     if (raw.length > MAX_WS_MESSAGE) { c.sock.close(); return; }
     if (!this.#traffic.take(ipBucket(c.ip))) { this.#error(c, 'rate-limited'); return; }
     let m: ClientMsg;
@@ -156,13 +178,14 @@ export class Hub {
       if (!t || t.until < Date.now() || typeof m.guest !== 'string' || m.guest.length < 16 || m.guest.length > 64 || (t.guest && t.guest !== m.guest)) {
         return this.#refuse(c, this.#badToken.take(ipBucket(c.ip)) ? 'ticket' : 'rate-limited', undefined);
       }
-      c.ticket = t; c.guest = m.guest; c.ready = true;
+      c.ticket = t; c.guest = m.guest; this.#accept(c);
       return this.#send(c, { t: 'ready' });
     }
     const a = this.#a.auth(m.token);
     if (!a) return this.#refuse(c, this.#badToken.take(ipBucket(c.ip)) ? 'login' : 'rate-limited');
     if (this.#a.blocked(a.user)) return this.#refuse(c, 'disabled');
-    c.user = a.user.id; c.device = a.device.id; c.ready = true;
+    c.user = a.user.id; c.device = a.device.id; this.#accept(c);
+    this.#a.seenAt(a.device, ipBucket(c.ip));
     this.#send(c, { t: 'ready', me: this.#a.me(a.user, a.device.id) });
   }
 
@@ -213,6 +236,7 @@ export class Hub {
 
   #gone(c: Client): void {
     if (!this.#clients.delete(c)) return;
+    if (!c.ready) this.#unknown--;
     if (c.id && this.#hosts.get(c.id) === c) { this.#hosts.delete(c.id); this.#changed(c.user!); }
     for (const sid of [...c.sessions]) { const s = this.#sessions.get(sid); if (s) this.#end(s, c); }
   }
@@ -221,7 +245,12 @@ export class Hub {
     for (const c of [...this.#clients]) if (which(c)) this.#refuse(c, code);
   }
 
-  #sweep(): void {
+  /** Runs every 15 seconds. */
+  sweep(): void {
+    for (const c of [...this.#clients]) {
+      const now = this.#now();
+      if (c.ready ? c.id && now - c.heard > SILENT_MS : !c.busy && now - c.since > HELLO_MS) this.#cut(c);
+    }
     const now = Date.now(), cutoff = now - 120_000;
     for (const s of [...this.#sessions.values()]) if (!s.granted && s.at < cutoff) this.#end(s);
     for (const [k, t] of this.#tickets) {
@@ -275,7 +304,8 @@ export class Hub {
         this.#record(c, r.user, 'claim', {}, A.auth(r.token)?.device.name);
         return { token: r.token, name: r.user.name, admin: r.user.admin };
       }
-      if (!this.#loginByName.take(String(a.user).toLowerCase().slice(0, 60))) { this.#failed(c, a, 'limited'); throw new OpError('rate-limited', 60); }
+      const net = ipBucket(c.ip), name = normalizeName(a.user).slice(0, 60);
+      if (!this.#loginFrom.take(`${name}|${net}`) || (!A.knows(a.user, net) && !this.#loginByStrangers.take(name))) { this.#failed(c, a, 'limited'); throw new OpError('rate-limited', 60); }
       const r = await A.login(a.user, a.pass, d, a.code).catch((e) => {
         // `code` alone is no failure: everybody with two-step verification is asked for it after the password.
         const why = e instanceof OpError && ({ 'bad-login': 'password', 'bad-code': 'code', disabled: 'disabled' } as Partial<Record<ServerError, FailReason>>)[e.code];
@@ -283,6 +313,7 @@ export class Hub {
         throw e;
       });
       this.#o.log(`账号 ${r.user.name} 登录 (${c.ip})`);
+      A.seenAt(A.auth(r.token)!.device, net);
       if (r.user.admin) this.#record(c, r.user, 'login', {}, A.auth(r.token)?.device.name);
       this.#changed(r.user.id);
       return { token: r.token, name: r.user.name };
@@ -293,14 +324,14 @@ export class Hub {
     switch (op) {
       case 'logout': this.#drop(device.id, c); return {};
       case 'password': {
-        if (!this.#loginByIp.take(ipBucket(c.ip))) throw new OpError('rate-limited', 60);
+        if (!this.#proof.take(device.id)) throw new OpError('rate-limited', 60);
         await A.setPassword(user, a.old, a.pass);
         if (user.admin) this.#record(c, user, 'password');
         if (a.others === true) for (const d of A.devices(user.id)) if (d.id !== device.id) this.#drop(d.id);
         return {};
       }
       case 'totp': case 'totpOff': case 'totpOn': {
-        if (!this.#loginByIp.take(ipBucket(c.ip)) || !this.#loginByName.take(user.name)) throw new OpError('rate-limited', 60);
+        if (!this.#proof.take(device.id)) throw new OpError('rate-limited', 60);
         if (op === 'totpOn') { A.totpConfirm(user, a.code); this.#o.log(`账号 ${user.name} 开启了两步验证`); if (user.admin) this.#record(c, user, 'totp-on'); return {}; }
         if (op === 'totpOff') { await A.totpEnd(user, a.pass, a.code); this.#o.log(`账号 ${user.name} 关闭了两步验证`); if (user.admin) this.#record(c, user, 'totp-off'); return {}; }
         const secret = await A.totpBegin(user, a.pass);
@@ -341,7 +372,7 @@ export class Hub {
       case 'audit': return this.#o.audit?.list(a.before, a.find, a.failed) ?? { list: [], more: false };
       case 'backup': {
         if (!this.#o.backups) throw new OpError('unavailable');
-        if (!this.#loginByIp.take(ipBucket(c.ip)) || !this.#loginByName.take(user.name)) throw new OpError('rate-limited', 60);
+        if (!this.#proof.take(device.id)) throw new OpError('rate-limited', 60);
         await A.prove(user, a.pass, a.code);
         this.#o.log(`管理员下载了数据备份 (${c.ip})`);
         this.#record(c, user, 'backup');

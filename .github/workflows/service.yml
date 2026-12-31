@@ -1,7 +1,7 @@
 name: service
 on:
   push:
-    paths: ["native/**", "src/desktop/**", "src/client/core/**", "test/net/installed.ts", "test/net/service.ts", "test/net/uac.ts", "test/net/uninstall.ts", "test/net/update.ts", "electron-builder.yml", "scripts/**", ".github/workflows/service.yml"]
+    paths: ["native/**", "src/desktop/**", "src/shared/**", "src/client/core/**", "src/client/host-main.ts", "package-lock.json", "test/net/hang.ts", "test/net/installed.ts", "test/net/service.ts", "test/net/uac.ts", "test/net/uninstall.ts", "test/net/update.ts", "electron-builder.yml", "scripts/**", ".github/workflows/service.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,10 +14,11 @@ env:
 jobs:
   # Really installs the Windows version. `service`: locks the screen and signs in again from the other side.
   # `uac`: answers administrator prompts from there. `uninstall`: looks for what stays behind.
+  # `hang`: stops the part that answers while the program is closed.
   installed:
     strategy:
       fail-fast: false
-      matrix: { part: [service, uac, uninstall, update] }
+      matrix: { part: [service, uac, uninstall, update, hang] }
     runs-on: windows-latest
     timeout-minutes: 25
     steps:

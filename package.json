@@ -22,7 +22,7 @@
     "dist:mac": "node scripts/build.mjs && electron-builder --mac",
     "dist:linux": "node scripts/build.mjs && electron-builder --linux",
     "test:net": "node --test \"test/net/*.test.ts\"",
-    "test:local": "node scripts/build.mjs && electron test/local/input.cjs && electron test/local/app.cjs && electron test/local/viewer.cjs"
+    "test:local": "node scripts/build.mjs && electron test/local/input.cjs && electron test/local/app.cjs && electron test/local/viewer.cjs && electron test/local/hang.cjs"
   },
   "devDependencies": {
     "@noble/ciphers": "^2.5.0",
@@ -30,8 +30,8 @@
     "@noble/hashes": "^2.5.1",
     "@types/node": "^22.20.8",
     "@types/ws": "^8.18.2",
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.0",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.1",
     "esbuild": "^0.28.2",
     "playwright-core": "^1.66.1",
     "preact": "^11.3.0",
@@ -42,5 +42,10 @@
   },
   "dependencies": {
     "koffi": "^3.5.1"
+  },
+  "overrides": {
+    "tar": "^8.2.1",
+    "minimatch@>=9": "^11.0.8",
+    "semver@7": "^7.8.6"
   }
 }

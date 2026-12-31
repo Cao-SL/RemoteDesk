@@ -88,3 +88,19 @@ test('relay traffic is counted per account, and a stopped account cannot go on w
   stopped.add('abc123'); metered.stopAccount('abc123'); assert.equal(metered.stats.allocations, 0);
   const again = await make('abc123.one'); assert.equal(code((await again.allocate()).ok), 403);
 });
+
+test('nonsense does not end the relay', async () => {
+  const c = await new Client().open(); await c.allocate();
+  for (let i = 0; i < 3000; i++) { const b = randomBytes(4 + (i % 90)); if (i % 2 && b.length >= 20) { b[0] &= 0x3f; b.writeUInt32BE(0x2112a442, 4); b.writeUInt16BE((b.length - 20) & ~3, 2); } srv.handle(b, { key: 'test', ip: '198.51.100.9', port: 1, stream: false, send: () => {} }); c.sock.send(b, PORT, '127.0.0.1'); }
+  const tid = randomBytes(12);
+  for (const v of [Buffer.alloc(0), Buffer.from([0]), Buffer.alloc(3), Buffer.alloc(40)]) for (const [m, a] of [[Method.ChannelBind, Attr.ChannelNumber], [Method.ChannelBind, Attr.XorPeerAddress], [Method.CreatePermission, Attr.XorPeerAddress], [Method.Refresh, Attr.Lifetime]] as const) c.sock.send(encode(m, Class.Request, tid, [[a, v], [Attr.Username, Buffer.from(c.cred.username)], [Attr.Realm, Buffer.from(c.realm)], [Attr.Nonce, Buffer.from(c.nonce)]], c.key), PORT, '127.0.0.1');
+  await new Promise((r) => setTimeout(r, 300));
+  const d = await new Client().open(); assert.ok((await d.req(Method.Binding, [], false)).cls === Class.Success);
+});
+test('one address cannot take all TCP connections', async () => {
+  const l = await Promise.all(Array.from({ length: 210 }, () => new Promise<net.Socket>((res) => { const s = net.connect(PORT, '127.0.0.1', () => res(s)); s.on('error', () => res(s)); })));
+  await new Promise((r) => setTimeout(r, 500));
+  const open = l.filter((s) => !s.destroyed && !s.readableEnded).length; l.forEach((s) => s.destroy());
+  assert.equal(open, 200); await new Promise((r) => setTimeout(r, 300));
+  const again = net.connect(PORT, '127.0.0.1'); await once(again, 'connect'); await new Promise((r) => setTimeout(r, 200)); assert.ok(!again.destroyed, 'room again'); again.destroy();
+});

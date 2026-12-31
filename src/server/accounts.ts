@@ -1,10 +1,11 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DeviceKind, Limits, Me, NewDevice } from '../shared/account.ts';
 import { NAME_RE, normalizeName, passwordProblem } from '../shared/account.ts';
 import { safeLabel } from '../shared/protocol.ts';
 import type { ServerError } from '../shared/protocol.ts';
+import { Saved } from './saved.ts';
 import { check, newSecret } from './totp.ts';
 
 const DAY = 86_400_000;
@@ -26,7 +27,7 @@ export interface User extends Limits {
   used: { m: string; b: number };
 }
 /** One signed-in installation. Only a hash of its token is kept, so a leaked file does not let anyone in. */
-export interface Device { id: string; user: string; h: string; name: string; os: string; kind: DeviceKind; code: string; seen: number; created: number; macs?: string[] }
+export interface Device { id: string; user: string; h: string; name: string; os: string; kind: DeviceKind; code: string; seen: number; created: number; macs?: string[]; /** Network it last connected from. */ net?: string }
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -62,10 +63,11 @@ export class Accounts {
   #file: string; #now: () => number;
   #users = new Map<string, User>();
   #devices = new Map<string, Device>();
-  #timer?: NodeJS.Timeout; #due = Infinity;
+  #saved: Saved;
 
-  constructor(file: string, now: () => number = Date.now) {
+  constructor(file: string, now: () => number = Date.now, log?: (m: string) => void) {
     this.#file = file; this.#now = now;
+    this.#saved = new Saved(file, () => JSON.stringify({ users: [...this.#users.values()], devices: [...this.#devices.values()] }), log);
     if (existsSync(file)) {
       const j = JSON.parse(readFileSync(file, 'utf8')) as { users: User[]; devices: Device[] };
       for (const u of j.users) this.#users.set(u.id, u);
@@ -74,19 +76,8 @@ export class Accounts {
     }
   }
 
-  flush(): void {
-    clearTimeout(this.#timer); this.#timer = undefined; this.#due = Infinity;
-    writeFileSync(this.#file + '.tmp', JSON.stringify({ users: [...this.#users.values()], devices: [...this.#devices.values()] }), { mode: 0o600 });
-    renameSync(this.#file + '.tmp', this.#file);
-  }
-  #dirty(ms = 200): void {
-    const due = Date.now() + ms;
-    if (due >= this.#due) return;
-    clearTimeout(this.#timer);
-    this.#due = due;
-    this.#timer = setTimeout(() => this.flush(), ms);
-    this.#timer.unref();
-  }
+  flush(): boolean { return this.#saved.flush(); }
+  #dirty(ms = 200): void { this.#saved.soon(ms); }
 
   prune(): void {
     for (const d of [...this.#devices.values()]) if (d.seen < this.#now() - IDLE_MS[d.kind]) { this.#devices.delete(d.id); this.#dirty(); }
@@ -165,6 +156,10 @@ export class Accounts {
     this.touch(device);
     return { user, device };
   }
+  /** Remembers where a signed-in device is, so that strangers cannot use up the sign-in attempts of its owner. */
+  seenAt(d: Device, net: string): void { if (d.net !== net) { d.net = net; this.#dirty(); } }
+  /** One of the account's own devices was last seen on this network. */
+  knows(name: unknown, net: string): boolean { const u = this.named(name); return !!u && this.devices(u.id).some((d) => d.net === net); }
   touch(d: Device): void { d.seen = this.#now(); this.#dirty(30_000); }
 
   async claim(invite: unknown, pass: unknown, d: NewDevice): Promise<{ user: User; token: string }> {

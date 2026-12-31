@@ -39,7 +39,7 @@ jobs:
   ui:
     strategy:
       fail-fast: false
-      matrix: { part: [app, viewer] }
+      matrix: { part: [app, viewer, hang] }
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -103,3 +103,16 @@ jobs:
           docker logs suidesk
           curl -sf http://localhost:8080/healthz && curl -sf http://localhost:8080/ | grep -q '<html'
           docker exec suidesk node server/server.mjs --setup-link | grep -q '/#join='
+      # HTTPS is only promised behind a proxy that says so. Damaged files are repaired at start.
+      - run: |
+          up() { for i in $(seq 30); do curl -sf http://localhost:8080/healthz && return; sleep 1; done; docker logs suidesk; return 1; }
+          run() { docker rm -f suidesk; docker run -d --name suidesk --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true -v data:/data -e TLS=off -e PORT=8080 -e PUBLIC_HOST=localhost "$@" suidesk; up; }
+          ! curl -sI -H 'X-Forwarded-Proto: https' http://localhost:8080/ | grep -i strict-transport
+          run -e TRUST_PROXY=true
+          curl -sI -H 'X-Forwarded-Proto: https' http://localhost:8080/ | tee /tmp/h | grep -i 'strict-transport-security: max-age=31536000'
+          ! grep -q ' ws://' /tmp/h
+          ! curl -sI http://localhost:8080/ | grep -i strict-transport
+          docker exec suidesk sh -c 'cd /data && echo "{\"users\":[],\"devices\":[]}" > accounts.json.bak && head -c 300 /dev/zero > accounts.json && : > turn-secret'
+          run -e TRUST_PROXY=true
+          docker logs suidesk 2>&1 | grep '已损坏，已改用'
+          docker exec suidesk sh -c 'test $(wc -c < /data/turn-secret) -ge 64 && test -f /data/accounts.json.damaged'

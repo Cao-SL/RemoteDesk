@@ -83,6 +83,8 @@ export interface DeskPorts { map(ip: string, port: number): Promise<{ ip: string
 export interface DeskHost {
   /** Private key shared with the part that runs while nobody is signed in; null: this window keeps its own. */
   key(): Promise<JsonWebKey | null>;
+  /** Says that this window still works. */
+  alive(): void;
   capture(on: boolean, fps: number): void;
   drawn(): void;
   ports: DeskPorts;
